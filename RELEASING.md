@@ -72,13 +72,15 @@ In `LocalGCloud/localcloud-cli`:
 1. Update `uv.lock` if package metadata or dependencies changed.
 2. Regenerate `THIRD_PARTY_NOTICES` when locked dependencies changed.
 3. Ensure your local branch is `main` and up to date with `origin/main`.
-4. Sync the packaged configuration defaults from the LocalCloud image this release ships with, and
-   commit the result. The script reads the image's `/opt/localcloud/localcloud.defaults.yaml` from a
-   container it creates but never starts, and fails if the document is not a valid `localcloud.yaml`
-   base or a comment needs review before it is published:
+4. Sync the packaged configuration defaults from the LocalCloud release this CLI ships with, and
+   commit the result. The runtime image strips the comments from its
+   `/opt/localcloud/localcloud.defaults.yaml`, so sync from the documented source at the release
+   commit, then check that the image's copy (read from a container the script creates but never
+   starts) parses to the same data. The script fails if the document is not a valid
+   `localcloud.yaml` base or a comment needs review before it is published:
 
    ```sh
-   uv run python scripts/sync-gateway-defaults.py --image agentcloud/localcloud:VERSION
+   uv run python scripts/sync-gateway-defaults.py --from ../localcloud-go/pkg/config/localcloud.defaults.yaml
    uv run python scripts/sync-gateway-defaults.py --image agentcloud/localcloud:VERSION --check
    ```
 

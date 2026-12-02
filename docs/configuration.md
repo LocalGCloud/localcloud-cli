@@ -184,6 +184,8 @@ LocalCloud keeps data until you delete it unless you set a limit. Each service's
 | Service | Settings (default) |
 | :--- | :--- |
 | `alloydb`, `cloudsql` | `operation_retention_hours` (`0`) |
+| `cloudfunctions` | `operations_keep` (`1000`: the newest 1000 function operations across projects are kept, oldest evicted first) |
+| `cloudrun` | `operations_keep` (`1000`: the newest 1000 finished operations across projects are kept; running operations are never evicted) |
 | `cloudscheduler` | `executions_keep_per_job` (`0`) |
 | `cloudtasks` | `activity_retention_days` (`0`), `task_name_reuse_window_seconds` (`0`; Google uses up to `86400`), `queue_name_reuse_window_seconds` (`0`; Google documents up to `259200`, valid up to `777600`) |
 | `gcs` | `lifecycle_interval_seconds` (`0`: bucket lifecycle rules never run on a timer; `POST /mutate/gcs/lifecycle/run` runs them once. Cloud Storage applies them about once a day) |

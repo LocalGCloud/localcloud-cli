@@ -515,6 +515,12 @@
         "minTier": "community",
         "gcloudApiName": "cloudfunctions",
         "terraformEnvVar": "GOOGLE_CLOUD_FUNCTIONS_CUSTOM_ENDPOINT",
+        "config": {
+          "operations_keep": 1000
+        },
+        "config_descriptions": {
+          "operations_keep": "Function operations the service keeps across projects, oldest evicted first; 0 keeps every operation."
+        },
         "observability": {
           "logs": {
             "resourceType": "localcloud_service",
@@ -967,6 +973,12 @@
         "minTier": "pro",
         "gcloudApiName": "run",
         "terraformEnvVar": "GOOGLE_CLOUD_RUN_CUSTOM_ENDPOINT",
+        "config": {
+          "operations_keep": 1000
+        },
+        "config_descriptions": {
+          "operations_keep": "Finished Cloud Run operations the service keeps across projects, oldest evicted first; running operations are never evicted. 0 keeps every operation."
+        },
         "observability": {
           "logs": {
             "resourceType": "localcloud_service",
@@ -1060,7 +1072,7 @@
           "operations_keep": 0
         },
         "config_descriptions": {
-          "executions_keep_per_workflow": "Finished executions each workflow keeps, with their step history; 0 keeps every execution. A positive number keeps that many of the newest and deletes the rest when an execution starts and at startup.",
+          "executions_keep_per_workflow": "Finished executions each workflow keeps, with their step history; 0 keeps every execution. A positive number keeps that many of the newest and deletes the rest when an execution finishes and at startup.",
           "operations_keep": "Workflow operations the service keeps across projects; 0 keeps every operation. A positive number keeps that many of the newest and deletes the rest."
         },
         "observability": {

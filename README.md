@@ -817,7 +817,7 @@ point the tests at it; on Colima, add a `--basetemp` under your home directory s
 bind-mount the configuration:
 
 ```sh
-uv run python scripts/sync-gateway-defaults.py --image agentcloud/localcloud:<version> --check
+uv run python scripts/sync-gateway-defaults.py --image agentcloud/localcloud:<version> --check  # compares data
 LOCALCLOUD_IMAGE=agentcloud/localcloud:<version>-lite \
 LOCALCLOUD_GATEWAY_IMAGE=agentcloud/localcloud:<version> \
   uv run --extra test python -m pytest -q --basetemp ~/.cache/lc-pytest

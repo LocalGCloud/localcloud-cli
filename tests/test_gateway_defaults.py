@@ -149,3 +149,17 @@ def test_packaged_defaults_are_the_given_gateway_defaults() -> None:
 def test_packaged_defaults_are_the_given_images() -> None:
     image = os.environ["LOCALCLOUD_GATEWAY_IMAGE"]
     assert _sync().main(["--image", image, "--check"]) == 0
+
+
+def test_an_image_check_compares_data_because_the_image_strips_comments(monkeypatch) -> None:
+    sync = _sync()
+    data = yaml.safe_load(_packaged("localcloud.v1.yaml"))
+    stripped = yaml.safe_dump(data, sort_keys=False).encode("utf-8")
+    monkeypatch.setattr(sync, "read_image", lambda image: stripped)
+    assert sync.main(["--image", "candidate", "--check"]) == 0
+
+    data["server"]["gateway"]["port"] = 5380
+    data["context"]["project"] = "another-project"
+    changed = yaml.safe_dump(data, sort_keys=False).encode("utf-8")
+    monkeypatch.setattr(sync, "read_image", lambda image: changed)
+    assert sync.main(["--image", "candidate", "--check"]) == 1

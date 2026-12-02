@@ -13,7 +13,10 @@ This script copies the image's document into the CLI:
 
 `--image` reads the file from a stopped container (`docker create` and `docker cp`; nothing runs
 and no port is published), pulling the image if it is not local. `--from` reads a file instead.
-`--check` exits 1 when the packaged files differ from what the source would produce.
+`--check` exits 1 when the packaged files differ from what the source would produce. The runtime
+image strips the comments from its copy, so sync from the documented source with `--from`
+(localcloud-go's pkg/config/localcloud.defaults.yaml at the release commit); `--image ... --check`
+then compares data only and passes when the image's copy parses to the same values.
 
 The data is copied unchanged. The CLI has no settings of its own in this document: it mounts the
 user's localcloud.yaml into the container as is, and the gateway refuses keys it does not know,
@@ -310,6 +313,21 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
         return 2
+    if args.check and args.image:
+        # The runtime image strips comments from its copy, so the packaged files are synced from the
+        # documented source (--from) and an image is checked by its data, not its text.
+        expected = yaml.safe_load(text)
+        stale = [
+            path.relative_to(ROOT)
+            for path, read in ((YAML_PATH, yaml.safe_load), (JSON_PATH, json.loads))
+            if not path.is_file() or read(path.read_text(encoding="utf-8")) != expected
+        ]
+        if stale:
+            print(f"{', '.join(map(str, stale))} hold other data than {label}; sync them from the "
+                  "image's source document with --from", file=sys.stderr)
+            return 1
+        print(f"packaged defaults hold the same data as {label}")
+        return 0
     if args.check:
         stale = [
             path.relative_to(ROOT)
