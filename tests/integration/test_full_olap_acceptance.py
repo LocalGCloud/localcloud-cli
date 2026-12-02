@@ -68,9 +68,10 @@ def _psql(container, database: str, sql: str) -> list[str]:
         container,
         [
             # Loopback TCP asks for the bundled role's password, which the runtime takes from its own environment.
+            # The image has only the server's own client: Debian's /usr/bin/psql is a pg_wrapper link it removes.
             "sh",
             "-c",
-            'PGPASSWORD="${LOCALCLOUD_PG_PASSWORD:-localcloud}" exec psql "$@"',
+            'PGPASSWORD="${LOCALCLOUD_PG_PASSWORD:-localcloud}" exec /usr/lib/postgresql/17/bin/psql "$@"',
             "psql",
             "-h",
             "127.0.0.1",
