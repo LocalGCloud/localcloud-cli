@@ -113,8 +113,9 @@ lc start --memory 8g --image myrepo/localcloud:dev --services gcs,pubsub,firesto
   publishes only the ports its enabled services use, so four can run beside the
   canonical one.
 - `--port-range START-END` (or `host.port_range`) takes the host ports from that
-  range instead, even when the canonical ports are free, without asking. Like
-  `--local-only`, pass the flag each time; images that predate `host.port_range`
+  range instead, even when the canonical ports are free, without asking. `restart`
+  keeps the range the runtime was started with unless the flag or
+  `host.port_range` names another; images that predate `host.port_range`
   reject that setting, so use the flag with them.
 - With Cloud SQL MySQL enabled (`cloudsql` with `mysql_enabled` not `false`), the
   set includes the companion's port, `5406` by default. LocalCloud publishes it from

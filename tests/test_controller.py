@@ -157,6 +157,13 @@ class FakeRuntime:
         config: LocalCloudConfig,
         runtime: RuntimeRecord,
     ) -> bool:
+        if config.port_range is not None:
+            start, end = config.port_range
+            return all(
+                start <= host_port <= end
+                for bindings in runtime.published_ports.values()
+                for _host_ip, host_port in bindings
+            )
         expected = set(range(5380, 5406))
         if config.tls_enabled:
             expected.update((config.tls_port, 5392, 5393, 5394))
@@ -1319,6 +1326,58 @@ def test_configured_port_range_needs_no_confirmation(tmp_path: Path) -> None:
 
     assert result["status"] == "started"
     assert runtime.creates == 1
+
+
+def test_restart_keeps_the_port_range_the_runtime_was_started_with(
+    tmp_path: Path,
+) -> None:
+    # `lc start --port-range 6000-6099` then `lc restart`: the restart keeps
+    # the runtime in its range instead of proposing (and, non-interactively,
+    # refusing) a move back to the canonical ports.
+    controller, runtime, paths = _controller(tmp_path)
+    ranged_ports = {
+        f"{port}/tcp": (("127.0.0.1", 6000 + offset),)
+        for offset, port in enumerate(range(5380, 5406))
+    }
+    runtime.record = _record(
+        _config(tmp_path, paths=paths, port_range="6000-6099"),
+        published_ports=ranged_ports,
+    )
+    runtime.planned_ports = ranged_ports
+
+    result = controller.restart(_config(tmp_path, paths=paths))
+
+    assert result["status"] == "restarted"
+    assert "changed_fields" not in result
+    assert runtime.creates == 1
+    assert runtime.record.runtime_settings is not None
+    assert runtime.record.runtime_settings["port_range"] == "6000-6099"
+
+
+def test_restart_port_range_flag_replaces_the_recorded_range(
+    tmp_path: Path,
+) -> None:
+    controller, runtime, paths = _controller(tmp_path)
+    runtime.record = _record(
+        _config(tmp_path, paths=paths, port_range="6000-6099"),
+        published_ports={
+            f"{port}/tcp": (("127.0.0.1", 6000 + offset),)
+            for offset, port in enumerate(range(5380, 5406))
+        },
+    )
+    runtime.planned_ports = {
+        f"{port}/tcp": (("127.0.0.1", 7000 + offset),)
+        for offset, port in enumerate(range(5380, 5406))
+    }
+
+    result = controller.restart(
+        _config(tmp_path, paths=paths, port_range="7000-7099")
+    )
+
+    assert result["status"] == "reconfigured"
+    assert "ports" in result["changed_fields"]
+    assert runtime.record.runtime_settings is not None
+    assert runtime.record.runtime_settings["port_range"] == "7000-7099"
 
 
 def test_restart_requires_confirmation_before_alternative_port_replacement(

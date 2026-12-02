@@ -278,9 +278,9 @@ host:
   port_range: 6000-6099
 ```
 
-`--port-range START-END` on `start`, `restart`, and `reset` overrides `host.port_range`. Like
-`--local-only`, the flag applies to one command: pass it each time, or a later `restart` returns the
-runtime to the canonical ports when they are free. LocalCloud images that predate the setting reject
+`--port-range START-END` on `start`, `restart`, and `reset` overrides `host.port_range`. The
+container records the range it was started with, and a later `restart` without the flag or
+`host.port_range` keeps the runtime in that range; pass `--port-range` to restart it in another. LocalCloud images that predate the setting reject
 `host.port_range` at startup (`Invalid host.port_range: unknown key`); with those, use the flag.
 
 ### Project context (`--project-id`)

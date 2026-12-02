@@ -17,6 +17,7 @@ from .config import (
     LEGACY_HOST_FILES,
     LEGACY_LOCK_PATTERN,
     LocalCloudConfig,
+    _port_range as _parse_port_range,
     clear_active_runtime,
     clear_legacy_host_state,
     data_volume_lock,
@@ -450,6 +451,7 @@ class Controller:
         ):
             requested = config
             current, config = self._resolve_keeping_runtime_settings(config)
+            config = _keep_port_range(current, config)
             is_managed = (
                 current is not None
                 and current.ownership.get("container") == "managed"
@@ -2806,6 +2808,26 @@ def _keep_runtime_settings(
     """`config` with the image and Console mode of the container `current`
     kept where nothing in this run chose them."""
     return _inherit_console(current, _keep_runtime_image(current, config))
+
+
+def _keep_port_range(
+    current: RuntimeRecord | None, config: LocalCloudConfig
+) -> LocalCloudConfig:
+    """`config` with the host port range the container `current` was started
+    with, when this run names none: `restart` keeps the runtime on the ports it
+    runs on rather than moving it back to the canonical ports (and asking to
+    confirm a mapping when they are taken). --port-range or host.port_range
+    still choose another range."""
+    if config.port_range is not None or current is None or not current.runtime_settings:
+        return config
+    recorded = current.runtime_settings.get("port_range")
+    if not isinstance(recorded, str) or not recorded:
+        return config
+    try:
+        port_range = _parse_port_range("runtime port_range", recorded)
+    except HostError:
+        return config
+    return replace(config, port_range=port_range)
 
 
 def _with_previous_image(
