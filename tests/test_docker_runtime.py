@@ -3990,6 +3990,67 @@ def test_a_network_two_data_volumes_share_outlives_the_first_runtime_removed(
     assert len(network.removed) == 1
 
 
+def _internal_network(client: Client, network_name: str, **labels: str) -> Resource:
+    base = {
+        "com.localcloud.managed": "true",
+        "localcloud.managed": "true",
+        "com.localcloud.volume-name": "localcloud-data",
+        "localcloud.service": "compute-network",
+        "localcloud.network": network_name,
+    }
+    base.update(labels)
+    return client.networks.add(Resource(f"{network_name}-internal", base))
+
+
+def test_removing_a_runtime_and_its_network_removes_the_compute_internal_network(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    config = _config(tmp_path)
+    created = runtime.create(config)
+    internal = _internal_network(client, created.network_name)
+
+    runtime.remove(config, created, remove_volume=True, remove_network=True)
+
+    assert len(internal.removed) == 1
+    assert f"{created.network_name}-internal" not in client.networks.values
+
+
+def test_replacing_a_runtime_keeps_the_compute_internal_network(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    config = _config(tmp_path)
+    created = runtime.create(config)
+    # The instances that stay for the replacement's server are on it.
+    internal = _internal_network(client, created.network_name)
+
+    runtime.remove(config, created, remove_volume=False, remove_network=False)
+
+    assert internal.removed == []
+
+
+def test_the_compute_internal_network_is_kept_while_in_use_or_not_the_servers(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    config = _config(tmp_path)
+    created = runtime.create(config)
+    in_use = _internal_network(client, created.network_name)
+    in_use.attrs["Containers"] = {"other": {"Name": "another-runtime"}}
+    failures: list[dict[str, Any]] = []
+    runtime._teardown_internal_network(created.network_name, failures)
+    assert in_use.removed == [] and failures == []
+
+    client.networks.values.pop(in_use.name)
+    foreign = _internal_network(client, created.network_name, **{"localcloud.network": "elsewhere"})
+    runtime._teardown_internal_network(created.network_name, failures)
+    assert foreign.removed == [] and failures == []
+
+
 def test_classify_resource_allows_managed_network_with_different_data_volume(
     tmp_path: Path,
     ready_runtime: tuple[DockerRuntime, Client],

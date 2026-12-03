@@ -43,6 +43,11 @@ CONFIG_PATH_LABEL = "com.localcloud.config-path"
 CONFIG_LABEL = "com.localcloud.config"
 NETWORK_NAME_LABEL = "com.localcloud.network-name"
 VOLUME_NAME_LABEL = "com.localcloud.volume-name"
+# The server's internal network for Compute Engine instances: <runtime network>-internal.
+INTERNAL_NETWORK_SUFFIX = "-internal"
+INTERNAL_NETWORK_SERVICE = "compute-network"
+CHILD_SERVICE_LABEL = "localcloud.service"
+CHILD_NETWORK_LABEL = "localcloud.network"
 SERVICES_LABEL = "com.localcloud.services"
 DATA_LABEL = "com.localcloud.data"
 RUNTIME_OWNERSHIP_LABEL = "com.localcloud.runtime-ownership"
@@ -1398,6 +1403,14 @@ class DockerRuntime:
             self._teardown_network_if_owned(
                 config, network, failures, ownership="managed"
             )
+        if (
+            _replaced_child_services(
+                current, remove_volume=remove_volume, remove_network=remove_network
+            )
+            is None
+            and current.network_name is not None
+        ):
+            self._teardown_internal_network(current.network_name, failures)
         if remove_volume and current.ownership["data_volume"] == "managed":
             volume = self._get_optional(
                 self.client.volumes, config.data_volume, "volume"
@@ -1461,6 +1474,36 @@ class DockerRuntime:
             _removal_base_labels(network, "network", config.data_volume),
             failures,
         )
+
+    def _teardown_internal_network(
+        self, network_name: str, failures: list[dict[str, Any]]
+    ) -> None:
+        """Remove the internal network the server creates beside the runtime
+        network for Compute Engine instances, once nothing is attached to it.
+
+        The server labels it as a child of the data volume that created it and
+        with the runtime network it belongs to. Runtimes of other data volumes
+        sharing that runtime network share it too, so it is removed by whichever
+        runtime is removed last, whatever data volume its labels name."""
+        name = f"{network_name}{INTERNAL_NETWORK_SUFFIX}"
+        network = self._get_optional(self.client.networks, name, "network")
+        if network is None:
+            return
+        expected = {
+            MANAGED_LABEL: "true",
+            CHILD_SERVICE_LABEL: INTERNAL_NETWORK_SERVICE,
+            CHILD_NETWORK_LABEL: network_name,
+        }
+        if _label_mismatches(_resource_labels(network), expected):
+            return
+        try:
+            if hasattr(network, "reload"):
+                network.reload()
+            if getattr(network, "attrs", {}).get("Containers"):
+                return
+        except Exception:
+            pass
+        _remove_verified(network, "network", expected, failures)
 
     def _teardown_volume_if_owned(
         self,
