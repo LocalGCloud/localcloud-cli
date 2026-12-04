@@ -404,8 +404,18 @@ class DockerRuntime:
                 for mount in _container_mounts(container)
                 if _mount_volume_name(mount) == data_volume
             ]
-            if matching_mounts:
-                users.append((container, matching_mounts))
+            if not matching_mounts:
+                continue
+            # Containers the server starts for this data volume (Compute Engine
+            # instances and their disk helper, for example) mount it beside the
+            # runtime; they are its children, not other runtimes.
+            if _shares_data_volume_as_child(
+                _resource_labels(container, reload=False),
+                data_volume,
+                matching_mounts,
+            ):
+                continue
+            users.append((container, matching_mounts))
 
         if len(users) > 1:
             raise HostError(
@@ -1819,15 +1829,21 @@ class DockerRuntime:
                         {"kind": kind, "name": _resource_name(resource) or "unknown"}
                     )
                 if kind == "container":
+                    mounts_by_volume: dict[str, list[dict[str, Any]]] = {}
                     for mount in _container_mounts(resource):
                         name = _mount_volume_name(mount)
                         if name:
-                            volume_users.setdefault(name, []).append(
-                                {
-                                    "id": _resource_identity(resource),
-                                    "name": _resource_name(resource) or "unknown",
-                                }
-                            )
+                            mounts_by_volume.setdefault(name, []).append(mount)
+                    for name, mounts in mounts_by_volume.items():
+                        # As in resolve(): a runtime's children share its volume.
+                        if _shares_data_volume_as_child(labels, name, mounts):
+                            continue
+                        volume_users.setdefault(name, []).append(
+                            {
+                                "id": _resource_identity(resource),
+                                "name": _resource_name(resource) or "unknown",
+                            }
+                        )
                 malformed = self._malformed_ownership(kind, resource, labels)
                 if malformed is not None:
                     invalid_ownership.append(
@@ -4299,6 +4315,45 @@ def _resource_identity(resource: Any) -> str:
     return str(getattr(resource, "id", None) or getattr(resource, "name", "unknown"))
 
 
+def _child_service(labels: dict[str, str]) -> str | None:
+    """The service a child container belongs to. The server labels most
+    children `localcloud.service` (Compute Engine, GKE, Cloud Run) and some
+    `com.localcloud.service` (the MySQL companion); Dataproc sets both."""
+    return labels.get(_CHILD_SERVICE_LABEL) or labels.get(CHILD_SERVICE_LABEL)
+
+
+def _shares_data_volume_as_child(
+    labels: dict[str, str], data_volume: str, mounts: list[dict[str, Any]]
+) -> bool:
+    """Whether a container that mounts `data_volume` does so as a child of the
+    runtime that owns it, so it is not a second runtime on that volume.
+
+    The server starts children with the ownership labels of
+    localcloud-go's internal/childlabels: `localcloud.managed=true`, its older
+    spelling `com.localcloud.managed=true`, and `com.localcloud.volume-name`
+    naming its runtime's data volume. Some mount that volume, at a subpath or
+    whole: Compute Engine instances keep their disks in it at /mnt/disks and
+    the disk helper mounts it to manage them. Any service may do so, so the
+    labels decide, not a list of services.
+
+    A container that claims a LocalCloud runtime role, or mounts the volume
+    where a runtime keeps its data, is not taken for a child whatever its
+    labels say: such a container is a runtime, and two of them on one volume
+    remain a collision."""
+    if (
+        labels.get(_CHILD_MANAGED_LABEL) != "true"
+        or labels.get(MANAGED_LABEL) != "true"
+        or labels.get(VOLUME_NAME_LABEL) != data_volume
+        or RESOURCE_ROLE_LABEL in labels
+    ):
+        return False
+    return all(
+        str(mount.get("Destination") or mount.get("Target") or "")
+        != DATA_MOUNT_DESTINATION
+        for mount in mounts
+    )
+
+
 def _orphaned_child_entry(
     container: Any, volume_names: set[str]
 ) -> dict[str, Any] | None:
@@ -4312,7 +4367,7 @@ def _orphaned_child_entry(
     return {
         "kind": "container",
         "name": _resource_name(container),
-        "service": labels.get(_CHILD_SERVICE_LABEL),
+        "service": _child_service(labels),
         "data_volume": data_volume,
         "state": _container_state(container),
     }

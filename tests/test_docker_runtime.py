@@ -1916,6 +1916,109 @@ def test_wrong_data_mount_fails_before_attachment(
     assert caught.value.code == "invalid_data_volume_mount"
 
 
+def _child_labels(service: str, data_volume: str = "localcloud-data") -> dict[str, str]:
+    """The ownership labels localcloud-go's childlabels.Apply sets."""
+    return {
+        "localcloud.managed": "true",
+        MANAGED_LABEL: "true",
+        VOLUME_NAME_LABEL: data_volume,
+        "localcloud.service": service,
+    }
+
+
+@pytest.mark.parametrize(
+    ("service", "destination"),
+    [
+        ("compute", "/mnt/disks"),
+        ("compute-disks", "/var/lib/localcloud-compute"),
+        ("gke", "/var/lib/rancher"),
+        ("some-future-service", "/data"),
+    ],
+)
+@pytest.mark.parametrize("child_state", ["running", "exited"])
+def test_server_children_sharing_the_data_volume_are_not_runtimes(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+    service: str,
+    destination: str,
+    child_state: str,
+) -> None:
+    runtime, client = ready_runtime
+    config = _config(tmp_path)
+    created = runtime.create(config)
+    _add_external(
+        client,
+        name=f"lc-{service}-child",
+        state=child_state,
+        labels=_child_labels(service),
+        mount=_volume_mount("localcloud-data", destination=destination),
+        ports={},
+    )
+
+    resolved = runtime.resolve(config)
+
+    assert resolved is not None
+    assert resolved.container_id == created.container_id
+
+
+def test_server_children_alone_on_the_data_volume_leave_no_runtime(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    _add_external(
+        client,
+        name="lc-compute-child",
+        state="exited",
+        labels=_child_labels("compute"),
+        mount=_volume_mount("localcloud-data", destination="/mnt/disks"),
+        ports={},
+    )
+
+    assert runtime.resolve(_config(tmp_path)) is None
+
+
+@pytest.mark.parametrize(
+    ("labels", "destination"),
+    [
+        # Another data volume's child is not this runtime's.
+        (_child_labels("compute", data_volume="other-data"), "/mnt/disks"),
+        # Without localcloud.managed it is not a server child.
+        (
+            {MANAGED_LABEL: "true", VOLUME_NAME_LABEL: "localcloud-data"},
+            "/mnt/disks",
+        ),
+        # A runtime role is never a child, whatever else it carries.
+        ({**_child_labels("compute"), RESOURCE_ROLE_LABEL: "container"}, "/mnt/disks"),
+        # Mounted where a runtime keeps its data, it is a runtime.
+        (_child_labels("compute"), DATA_MOUNT_DESTINATION),
+    ],
+    ids=["other-volume", "unmanaged", "runtime-role", "runtime-data-path"],
+)
+def test_containers_without_the_child_contract_still_collide(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+    labels: dict[str, str],
+    destination: str,
+) -> None:
+    runtime, client = ready_runtime
+    config = _config(tmp_path)
+    runtime.create(config)
+    _add_external(
+        client,
+        name="impostor",
+        state="exited",
+        labels=labels,
+        mount=_volume_mount("localcloud-data", destination=destination),
+        ports={},
+    )
+
+    with pytest.raises(HostError) as caught:
+        runtime.resolve(config)
+
+    assert caught.value.code == "data_volume_collision"
+
+
 def test_every_second_volume_user_causes_deterministic_collision(
     tmp_path: Path,
     ready_runtime: tuple[DockerRuntime, Client],
@@ -2917,6 +3020,27 @@ def test_doctor_reports_collisions_invalid_ownership_and_legacy_resources(
     assert result["volume_collisions"][0]["data_volume"] == "shared-data"
     assert result["invalid_ownership"][0]["name"] == "broken-network"
     assert "will not be mutated" in result["warning"]
+
+
+def test_doctor_does_not_report_server_children_as_volume_collisions(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    runtime.create(_config(tmp_path))
+    _add_external(
+        client,
+        name="lc-compute-child",
+        state="exited",
+        labels=_child_labels("compute"),
+        mount=_volume_mount("localcloud-data", destination="/mnt/disks"),
+        ports={},
+    )
+
+    result = runtime.doctor()
+
+    assert result["volume_collisions"] == []
+    assert result["orphaned_children"] == []
 
 
 def test_cleanup_resources_removes_invalid_ownership(
