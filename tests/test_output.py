@@ -572,7 +572,7 @@ def test_wide_panel_structure_and_color_coding() -> None:
     assert "localcloud (or lc)" in plain_text
     assert "status | start | stop | restart" in plain_text
     assert "eval $(lc env)" in plain_text
-    assert "Supported Services (● 22 enabled · ○ 5 disabled)" in plain_text
+    assert "Supported Services (● 23 enabled · ○ 4 disabled)" in plain_text
     assert "GCP Services" not in plain_text
     # Check default enabled services
     assert "● Storage" in plain_text
@@ -593,10 +593,10 @@ def test_wide_panel_structure_and_color_coding() -> None:
     assert "● Resource Mgr" in plain_text
     assert "● Service Usage" in plain_text
     assert "● Billing" in plain_text
+    assert "● Compute" in plain_text
     # Check default disabled services
     assert "○ Firestore" in plain_text
     assert "○ Cloud Run" in plain_text
-    assert "○ Compute" in plain_text
     assert "○ GKE" in plain_text
     assert "○ Vertex AI" in plain_text
     # Check Context fields
@@ -649,7 +649,7 @@ def test_80_column_wide_panel_structure() -> None:
     lines = render_panel(context, 80, color=ColorMode.NONE)
     plain_text = "\n".join(lines)
     assert "GCP Services" not in plain_text
-    assert "Supported Services (● 22 enabled · ○ 5 disabled)" in plain_text
+    assert "Supported Services (● 23 enabled · ○ 4 disabled)" in plain_text
     assert "● Storage" in plain_text
     assert "○ Firestore" in plain_text
     assert "○ Cloud Run" in plain_text

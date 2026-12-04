@@ -1015,7 +1015,7 @@ _ALL_SUPPORTED_SERVICES = (
     ("scheduler", "Scheduler", "g_blue", True),
     ("functions", "Functions", "g_yellow", True),
     ("cloudrun", "Cloud Run", "g_blue", False),
-    ("compute", "Compute", "g_blue", False),
+    ("compute", "Compute", "g_blue", True),
     ("gke", "GKE", "g_blue", False),
     ("workflows", "Workflows", "g_blue", True),
     ("vertexai", "Vertex AI", "g_yellow", False),

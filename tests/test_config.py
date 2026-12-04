@@ -155,6 +155,9 @@ def test_default_services_and_catalog_override_drive_auto_socket_mount(
         "services:\n"
         "  catalog:\n"
         "    dataproc:\n"
+        "      defaultEnabled: false\n"
+        # Compute Engine runs instances on the Docker daemon too, and is on by default.
+        "    compute:\n"
         "      defaultEnabled: false\n",
         encoding="utf-8",
     )
@@ -166,6 +169,7 @@ def test_default_services_and_catalog_override_drive_auto_socket_mount(
     )
 
     assert "dataproc" not in overridden.effective_services
+    assert "compute" not in overridden.effective_services
     assert overridden.docker_socket is False
 
 
