@@ -329,7 +329,10 @@ localcloud never runs `docker volume rm` for you. It prints the steps (`lc stop`
 exits non-zero so nothing is destroyed by accident. The container is removed
 first because Docker refuses to delete a volume that a stopped container still
 mounts; an ephemeral runtime has no `docker rm` step, because `lc stop` already
-removes it.
+removes it. When `services.catalog.compute.config.disk_volume` names a separate
+volume for Compute Engine disks, remove it too (`docker volume rm -f <disk volume>`);
+an ephemeral runtime's stop removes it with the data volume when LocalCloud
+created it, and keeps a volume you created yourself.
 
 ### `stop`
 

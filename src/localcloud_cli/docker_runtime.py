@@ -46,6 +46,9 @@ VOLUME_NAME_LABEL = "com.localcloud.volume-name"
 # The server's internal network for Compute Engine instances: <runtime network>-internal.
 INTERNAL_NETWORK_SUFFIX = "-internal"
 INTERNAL_NETWORK_SERVICE = "compute-network"
+# A separate volume the server keeps Compute Engine disk data in
+# (services.catalog.compute.config.disk_volume), labelled as a child of the data volume.
+DISK_VOLUME_SERVICE = "compute-disks"
 CHILD_SERVICE_LABEL = "localcloud.service"
 CHILD_NETWORK_LABEL = "localcloud.network"
 SERVICES_LABEL = "com.localcloud.services"
@@ -1418,6 +1421,7 @@ class DockerRuntime:
             self._teardown_volume_if_owned(
                 config, volume, failures, ownership="managed"
             )
+            self._teardown_disk_volumes(config.data_volume, failures)
         if failures:
             raise HostError(
                 "cleanup_failed",
@@ -1504,6 +1508,41 @@ class DockerRuntime:
         except Exception:
             pass
         _remove_verified(network, "network", expected, failures)
+
+    def _teardown_disk_volumes(
+        self, data_volume: str, failures: list[dict[str, Any]]
+    ) -> None:
+        """Remove the separate volumes the server keeps Compute Engine disk data
+        in for this data volume (services.catalog.compute.config.disk_volume).
+
+        They hold LocalCloud data, so they go only when the data volume goes.
+        A volume is removed only when its labels name it as this data volume's
+        disk volume: a volume the user created and named in disk_volume carries
+        no such labels and is kept."""
+        expected = {
+            MANAGED_LABEL: "true",
+            CHILD_SERVICE_LABEL: DISK_VOLUME_SERVICE,
+            VOLUME_NAME_LABEL: data_volume,
+        }
+        try:
+            volumes = self.client.volumes.list(
+                filters={"label": [f"{key}={value}" for key, value in expected.items()]}
+            )
+        except Exception as error:
+            failures.append(
+                {
+                    "resource": "disk_volumes",
+                    "identity": data_volume,
+                    "cause": str(error),
+                }
+            )
+            return
+        for volume in volumes:
+            if getattr(volume, "name", None) == data_volume:
+                continue
+            if _label_mismatches(_resource_labels(volume), expected):
+                continue
+            _remove_verified(volume, "volume", expected, failures, force=True)
 
     def _teardown_volume_if_owned(
         self,

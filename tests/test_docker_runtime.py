@@ -4486,3 +4486,46 @@ def test_local_image_version_is_none_for_an_image_that_is_not_local() -> None:
 
     client = SimpleNamespace(images=SimpleNamespace(get=missing))
     assert DockerRuntime(client=client).local_image_version("agentcloud/localcloud:lite") is None
+
+
+def _disk_volume(client: Client, name: str, **labels: str) -> Resource:
+    base = {
+        "com.localcloud.managed": "true",
+        "localcloud.managed": "true",
+        "com.localcloud.volume-name": "localcloud-data",
+        "localcloud.service": "compute-disks",
+    }
+    base.update(labels)
+    return client.volumes.add(Resource(name, base))
+
+
+def test_removing_a_runtime_with_its_volume_removes_the_compute_disk_volume(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    config = _config(tmp_path)
+    created = runtime.create(config)
+    disks = _disk_volume(client, "lc-vm-disks", **{"com.localcloud.volume-name": config.data_volume})
+    other = _disk_volume(client, "other-disks", **{"com.localcloud.volume-name": "another-data"})
+    users = client.volumes.add(Resource("my-disks", {}))
+
+    runtime.remove(config, created, remove_volume=True, remove_network=True)
+
+    assert len(disks.removed) == 1
+    assert other.removed == [], "another runtime's disk volume is kept"
+    assert users.removed == [], "a volume the user made and named in disk_volume is kept"
+
+
+def test_keeping_the_data_volume_keeps_the_compute_disk_volume(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    config = _config(tmp_path)
+    created = runtime.create(config)
+    disks = _disk_volume(client, "lc-vm-disks", **{"com.localcloud.volume-name": config.data_volume})
+
+    runtime.remove(config, created, remove_volume=False, remove_network=True)
+
+    assert disks.removed == []
