@@ -55,7 +55,7 @@
       "sample_interval_seconds": 900
     },
     "identity": {
-      "enabled": true,
+      "enabled": false,
       "issuer_url": "auto",
       "id_token_lifetime_seconds": 3600,
       "access_token_lifetime_seconds": 3600,
