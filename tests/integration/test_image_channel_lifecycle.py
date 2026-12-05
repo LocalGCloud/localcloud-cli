@@ -2,9 +2,7 @@
 
 Runs the CLI's default lite build and its full build, as --full names it (`REPO:latest` for
 `REPO:lite`, `REPO:TAG` for `REPO:TAG-lite`). LOCALCLOUD_IMAGE names another lite build, such as a
-release candidate's; the test then makes it the CLI's default rather than an explicit choice, since
-an explicit image would rightly override the runtime's build on restart. Both builds must be local;
-it never pulls."""
+release candidate's. Both builds must be local. The test never pulls."""
 
 from __future__ import annotations
 
@@ -51,25 +49,18 @@ def _running(runtime: DockerRuntime, config: LocalCloudConfig) -> tuple[str, boo
     return image, console["enabled"]
 
 
-def test_runtime_keeps_its_build_and_headless_mode_across_restarts(
+def test_later_lifecycle_commands_select_their_own_build_and_keep_headless_mode(
     lifecycle: Any,
 ) -> None:
-    controller, runtime, config, paths = lifecycle
+    controller, runtime, config, _paths = lifecycle
     start = {"pull": False, "tail": 0, "confirm_port_mapping": lambda _plan: True}
 
     controller.start(config(lite=False, console=False), **start)
-    assert _running(runtime, config()) == (_FULL, False)
+    assert _running(runtime, config(lite=False)) == (_FULL, False)
 
-    # Without its active-runtime record a plain restart would default to lite (S2).
-    paths.active_runtime.unlink()
     plain = config()
     assert plain.image == _LITE
     result = controller.restart(plain, **start)
-    assert result["status"] == "restarted", result.get("changed_fields")
-    assert _running(runtime, config()) == (_FULL, False)
-
-    # --lite switches the build; the record then keeps it.
-    controller.restart(config(lite=True), **start)
-    assert _running(runtime, config()) == (_LITE, False)
-    assert config().image == _LITE
-    assert controller.start(config(), **start)["status"] == "already_running"
+    assert result["status"] == "reconfigured", result.get("changed_fields")
+    assert _running(runtime, plain) == (_LITE, False)
+    assert controller.start(plain, **start)["status"] == "already_running"

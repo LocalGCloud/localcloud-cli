@@ -152,17 +152,6 @@ def test_offline_backoff_lasts_its_window_and_a_success_clears_it(tmp_path) -> N
     assert not store.offline(NOW + 2)
 
 
-def test_declines_are_per_data_volume_and_channel(tmp_path) -> None:
-    store = _store(tmp_path)
-    store.remember_declined("localcloud-data", "lite", "0.1.11-lite")
-    store.remember_declined("other-data", "full", "0.1.11")
-    assert store.declined("localcloud-data", "lite") == "0.1.11-lite"
-    assert store.declined("localcloud-data", "full") is None
-    assert store.declined("other-data", "full") == "0.1.11"
-    store.remember_declined("localcloud-data", "lite", "0.1.12-lite")
-    assert store.declined("localcloud-data", "lite") == "0.1.12-lite"
-
-
 @pytest.mark.parametrize(
     "content",
     [
@@ -196,10 +185,9 @@ def test_unreadable_state_reads_as_empty(tmp_path, content: str) -> None:
     store.path.write_text(content)
     assert store.cached_newest("arm64", NOW) is None
     assert not store.offline(NOW)
-    assert store.declined("localcloud-data", "lite") is None
     # Writing over it works and leaves a valid file.
-    store.remember_declined("localcloud-data", "lite", "0.1.11-lite")
-    assert store.declined("localcloud-data", "lite") == "0.1.11-lite"
+    store.remember_registry("arm64", {"lite": Listed("0.1.11-lite")}, NOW)
+    assert store.cached_newest("arm64", NOW) == {"lite": Listed("0.1.11-lite")}
 
 
 def test_unwritable_home_never_fails(tmp_path) -> None:
@@ -208,15 +196,12 @@ def test_unwritable_home_never_fails(tmp_path) -> None:
     store = image_updates.UpdateStore(blocker / image_updates.STATE_FILE)
     store.remember_offline(NOW)
     store.remember_registry("arm64", {"lite": Listed("0.1.11-lite")}, NOW)
-    store.remember_declined("localcloud-data", "lite", "0.1.11-lite")
     assert not store.offline(NOW)
-    assert store.declined("localcloud-data", "lite") is None
 
 
 def test_writes_leave_no_temporary_files(tmp_path) -> None:
     store = _store(tmp_path)
     store.remember_offline(NOW)
-    store.remember_declined("localcloud-data", "lite", "0.1.11-lite")
     assert sorted(path.name for path in store.path.parent.iterdir()) == [
         image_updates.STATE_FILE
     ]
@@ -531,7 +516,7 @@ def check_on(monkeypatch) -> None:
     monkeypatch.delenv(image_updates.CHECK_ENV, raising=False)
 
 
-def _config(tmp_path, image="agentcloud/localcloud:0.1.8-lite", source="runtime", **changes):
+def _config(tmp_path, image="agentcloud/localcloud:0.1.8-lite", source="config", **changes):
     from dataclasses import replace
 
     from localcloud_cli.config import HostPaths, load_config
@@ -541,16 +526,6 @@ def _config(tmp_path, image="agentcloud/localcloud:0.1.8-lite", source="runtime"
         directory=tmp_path, paths=HostPaths(home, home / "locks"), active_runtime=None
     )
     return replace(config, image=image, image_source=source, **changes)
-
-
-class Prompt:
-    def __init__(self, answer: str) -> None:
-        self.answer = answer
-        self.asked: list[tuple[list[str], str]] = []
-
-    def __call__(self, lines: list[str], question: str) -> str:
-        self.asked.append((lines, question))
-        return self.answer
 
 
 def _consider(tmp_path, config, *, engine=None, store=None, **kwargs):
@@ -575,23 +550,20 @@ def newer_on_hub(hub):
     ("image", "source", "kwargs"),
     [
         # --dry-run: read-only and offline.
-        ("agentcloud/localcloud:0.1.8-lite", "runtime", {"dry_run": True}),
+        ("agentcloud/localcloud:0.1.8-lite", "config", {"dry_run": True}),
         # An image chosen this run, or none chosen at all, is not second-guessed.
         ("agentcloud/localcloud:0.1.8-lite", "flag", {}),
         ("agentcloud/localcloud:0.1.8-lite", "default", {}),
-        ("agentcloud/localcloud:0.1.8-lite", "upgrade", {}),
         # Floating tags, digests and other repositories are never touched.
-        ("agentcloud/localcloud:lite", "runtime", {}),
-        ("agentcloud/localcloud:latest", "runtime", {}),
-        ("agentcloud/localcloud:0.1.8-lite@sha256:abc", "runtime", {}),
-        ("example/localcloud:0.1.8-lite", "runtime", {}),
+        ("agentcloud/localcloud:lite", "config", {}),
+        ("agentcloud/localcloud:latest", "config", {}),
+        ("agentcloud/localcloud:0.1.8-lite@sha256:abc", "config", {}),
+        ("example/localcloud:0.1.8-lite", "config", {}),
     ],
 )
 def test_consider_makes_no_offer(tmp_path, newer_on_hub, image, source, kwargs) -> None:
-    prompt = Prompt("y")
     config = _config(tmp_path, image=image, source=source)
-    assert _consider(tmp_path, config, ask=prompt, **kwargs) == (config, None)
-    assert not prompt.asked
+    assert _consider(tmp_path, config, **kwargs) is None
     assert not newer_on_hub.called
 
 
@@ -605,101 +577,9 @@ def test_consider_can_be_turned_off(tmp_path, monkeypatch, newer_on_hub, environ
         monkeypatch.setenv(name, value)
     config = _config(tmp_path, environment=environment.get("config", {}))
     engine = FakeEngine(tags={"0.1.11-lite"})
-    assert _consider(tmp_path, config, engine=engine, ask=Prompt("y")) == (config, None)
+    assert _consider(tmp_path, config, engine=engine) is None
     assert not newer_on_hub.called
     assert engine.listed == []
-
-
-@pytest.mark.usefixtures("check_on")
-def test_consider_asks_and_switches_on_yes(tmp_path, newer_on_hub) -> None:
-    prompt = Prompt("y")
-    config = _config(tmp_path)
-    chosen, update = _consider(tmp_path, config, ask=prompt)
-    assert (chosen.image, chosen.image_source) == (OFFERED, "upgrade")
-    assert chosen.config_hash != config.config_hash
-    assert update is not None
-    assert update["action"] == "accepted"
-    assert update["current"] == "agentcloud/localcloud:0.1.8-lite"
-    assert update["available"] == OFFERED
-    assert (update["source"], update["local"]) == ("registry", False)
-    [(lines, question)] = prompt.asked
-    assert question == "Use 0.1.11-lite now? [y/N] "
-    text = "\n".join(lines)
-    assert "agentcloud/localcloud:0.1.8-lite" in text and OFFERED in text
-    assert "will be pulled, 1.5 GB" in text
-    assert "migrated forward, so going back may not be possible" in text
-    assert "data volume 'localcloud-data' last ran" in text
-
-
-@pytest.mark.usefixtures("check_on")
-def test_consider_says_when_the_offered_image_is_already_local(tmp_path, newer_on_hub) -> None:
-    prompt = Prompt("yes")
-    engine = FakeEngine(tags={"0.1.8-lite", "0.1.11-lite"})
-    _chosen, update = _consider(tmp_path, _config(tmp_path), engine=engine, ask=prompt)
-    assert update is not None and update["local"] is True
-    assert "Docker Hub; already available locally" in "\n".join(prompt.asked[0][0])
-
-
-@pytest.mark.usefixtures("check_on")
-@pytest.mark.parametrize("answer", ["", "n", "no", "maybe"])
-def test_consider_keeps_the_image_on_no_and_remembers(tmp_path, newer_on_hub, answer) -> None:
-    store = _store(tmp_path)
-    config = _config(tmp_path)
-    chosen, update = _consider(tmp_path, config, store=store, ask=Prompt(answer))
-    assert chosen == config
-    assert update is not None and update["action"] == "declined"
-    assert store.declined("localcloud-data", "lite") == "0.1.11-lite"
-    # Not asked again for the same version on that data volume...
-    again = Prompt("y")
-    assert _consider(tmp_path, config, store=store, ask=again) == (config, None)
-    assert not again.asked
-    # ...but asked on another data volume.
-    other = _config(tmp_path, data_volume="other-data")
-    _consider(tmp_path, other, store=store, ask=again)
-    assert len(again.asked) == 1
-
-
-@pytest.mark.usefixtures("check_on")
-def test_consider_asks_again_when_something_newer_appears(tmp_path, hub) -> None:
-    store = _store(tmp_path)
-    store.remember_declined("localcloud-data", "lite", "0.1.11-lite")
-    hub.get(image_updates.REGISTRY_TAGS_URL).respond(json=_page(_tag("0.1.12-lite", "arm64")))
-    prompt = Prompt("n")
-    _chosen, update = _consider(tmp_path, _config(tmp_path), store=store, ask=prompt)
-    assert prompt.asked and update is not None
-    assert store.declined("localcloud-data", "lite") == "0.1.12-lite"
-
-
-@pytest.mark.usefixtures("check_on")
-def test_explicit_pull_adopts_without_asking_and_asks_the_registry_afresh(
-    tmp_path, newer_on_hub
-) -> None:
-    store = _store(tmp_path)
-    store.remember_registry("arm64", {}, NOW)  # A fresh answer listing nothing newer.
-    store.remember_declined("localcloud-data", "lite", "0.1.11-lite")
-    prompt = Prompt("n")
-    chosen, update = _consider(
-        tmp_path, _config(tmp_path), store=store, ask=prompt, pull_explicit=True
-    )
-    assert (chosen.image, chosen.image_source) == (OFFERED, "upgrade")
-    assert update is not None and update["action"] == "adopted"
-    assert "--pull takes the newest lite image" in update["summary"]
-    assert not prompt.asked
-    assert newer_on_hub.called
-
-
-@pytest.mark.usefixtures("check_on")
-def test_consider_only_reports_when_it_cannot_ask(tmp_path, newer_on_hub) -> None:
-    config = _config(tmp_path)
-    chosen, update = _consider(tmp_path, config, ask=None)
-    assert chosen == config
-    assert update is not None
-    assert update["action"] == "reported"
-    assert update["switch"] == f"lc restart --image {OFFERED}"
-    assert update["summary"] == (
-        "0.1.11-lite is available (this runtime runs 0.1.8-lite); "
-        f"switch with: lc restart --image {OFFERED}"
-    )
 
 
 @pytest.mark.usefixtures("check_on")
@@ -707,19 +587,16 @@ def test_consider_only_reports_when_it_cannot_ask(tmp_path, newer_on_hub) -> Non
 def test_a_config_or_environment_pin_is_only_reported(
     tmp_path, newer_on_hub, pull_explicit
 ) -> None:
-    prompt = Prompt("y")
     pinned = _config(tmp_path, source="config", config_path=tmp_path / "localcloud.yaml")
-    chosen, update = _consider(
-        tmp_path, pinned, ask=prompt, pull_explicit=pull_explicit
+    update = _consider(
+        tmp_path, pinned, pull_explicit=pull_explicit
     )
-    assert chosen == pinned and not prompt.asked
     assert update is not None and update["action"] == "reported"
     assert update["reason"] == f"host.image in {tmp_path / 'localcloud.yaml'} pins 0.1.8-lite"
     assert update["switch"] == f"set host.image to {OFFERED} in {tmp_path / 'localcloud.yaml'}"
 
     environment = _config(tmp_path, source="environment")
-    chosen, update = _consider(tmp_path, environment, ask=prompt, pull_explicit=pull_explicit)
-    assert chosen == environment and not prompt.asked
+    update = _consider(tmp_path, environment, pull_explicit=pull_explicit)
     assert update is not None
     assert update["reason"] == "LOCALCLOUD_IMAGE pins 0.1.8-lite"
     assert update["switch"] == f"set LOCALCLOUD_IMAGE={OFFERED}"
@@ -728,31 +605,26 @@ def test_a_config_or_environment_pin_is_only_reported(
 
 @pytest.mark.usefixtures("check_on")
 def test_no_pull_offers_local_images_without_the_registry(tmp_path, newer_on_hub) -> None:
-    prompt = Prompt("y")
     engine = FakeEngine(tags={"0.1.8-lite", "0.1.10-lite"})
-    chosen, update = _consider(tmp_path, _config(tmp_path), engine=engine, ask=prompt, no_pull=True)
-    assert chosen.image == "agentcloud/localcloud:0.1.10-lite"
+    update = _consider(tmp_path, _config(tmp_path), engine=engine, no_pull=True)
+    assert update is not None and update["available"] == "agentcloud/localcloud:0.1.10-lite"
     assert update is not None and (update["source"], update["local"]) == ("local", True)
-    assert "found locally; --no-pull skips Docker Hub" in "\n".join(prompt.asked[0][0])
     assert not newer_on_hub.called
 
 
 @pytest.mark.usefixtures("check_on")
 def test_offline_offers_a_newer_local_image(tmp_path, hub) -> None:
     hub.get(image_updates.REGISTRY_TAGS_URL).mock(side_effect=httpx.ConnectTimeout("slow"))
-    prompt = Prompt("y")
     engine = FakeEngine(tags={"0.1.8-lite", "0.1.10-lite"})
-    chosen, _update = _consider(tmp_path, _config(tmp_path), engine=engine, ask=prompt)
-    assert chosen.image == "agentcloud/localcloud:0.1.10-lite"
-    assert "found locally; Docker Hub could not be reached" in "\n".join(prompt.asked[0][0])
+    update = _consider(tmp_path, _config(tmp_path), engine=engine)
+    assert update is not None and update["available"] == "agentcloud/localcloud:0.1.10-lite"
+    assert update["source"] == "local"
 
 
 @pytest.mark.usefixtures("check_on")
 def test_nothing_newer_says_nothing(tmp_path, newer_on_hub) -> None:
-    prompt = Prompt("y")
     config = _config(tmp_path, image=OFFERED)
-    assert _consider(tmp_path, config, ask=prompt) == (config, None)
-    assert not prompt.asked
+    assert _consider(tmp_path, config) is None
 
 
 @pytest.mark.usefixtures("check_on")
@@ -762,13 +634,7 @@ def test_a_failing_engine_never_fails_the_command(tmp_path, newer_on_hub) -> Non
             raise RuntimeError("daemon gone")
 
     config = _config(tmp_path)
-    assert _consider(tmp_path, config, engine=Broken(), ask=Prompt("y")) == (config, None)
-
-
-def test_sizes_read_naturally() -> None:
-    assert image_updates._format_size(512) == "512 B"
-    assert image_updates._format_size(373_125_517) == "373.1 MB"
-    assert image_updates._format_size(1_500_000_000) == "1.5 GB"
+    assert _consider(tmp_path, config, engine=Broken()) is None
 
 
 # --- A floating tag behind the registry ---------------------------------------
@@ -802,9 +668,8 @@ def test_a_local_floating_tag_older_than_the_registry_is_reported(
 ) -> None:
     config = _config(tmp_path, image=image, source="default")
 
-    selected, update = _consider(tmp_path, config, engine=VersionedEngine((0, 1, 16)))
+    update = _consider(tmp_path, config, engine=VersionedEngine((0, 1, 16)))
 
-    assert selected == config  # never pulls or switches on its own
     assert update is not None and update["action"] == "stale"
     assert update["available"] == f"agentcloud/localcloud:{available}"
     assert update["summary"].startswith(f"the local {image.rpartition(':')[2]} image is 0.1.16")
@@ -826,7 +691,7 @@ def test_a_floating_tag_is_not_reported_when_there_is_nothing_to_do(
     tmp_path, hub_017, version, kwargs
 ) -> None:
     config = _config(tmp_path, image="agentcloud/localcloud:lite", source="default")
-    assert _consider(tmp_path, config, engine=VersionedEngine(version), **kwargs) == (config, None)
+    assert _consider(tmp_path, config, engine=VersionedEngine(version), **kwargs) is None
 
 
 @pytest.mark.usefixtures("check_on")
@@ -835,18 +700,18 @@ def test_no_pull_reports_a_stale_floating_tag_only_from_a_cached_answer(tmp_path
     store = _store(tmp_path)
     engine = VersionedEngine((0, 1, 16))
 
-    assert _consider(tmp_path, config, engine=engine, store=store, no_pull=True) == (config, None)
+    assert _consider(tmp_path, config, engine=engine, store=store, no_pull=True) is None
     assert not hub_017.called
 
     _consider(tmp_path, config, engine=engine, store=store)  # caches the registry's answer
-    _selected, update = _consider(tmp_path, config, engine=engine, store=store, no_pull=True)
+    update = _consider(tmp_path, config, engine=engine, store=store, no_pull=True)
     assert update is not None and update["action"] == "stale"
     assert hub_017.call_count == 1
 
 
 @pytest.mark.usefixtures("check_on")
 def test_status_reports_a_stale_floating_tag(tmp_path, hub_017) -> None:
-    config = _config(tmp_path, image="agentcloud/localcloud:lite", source="runtime")
+    config = _config(tmp_path, image="agentcloud/localcloud:lite", source="config")
     update = image_updates.stale_floating(
         config, VersionedEngine((0, 1, 16)), store=_store(tmp_path), now=NOW
     )

@@ -214,7 +214,7 @@ class Controller:
             else data_volume_lock(self.paths, config.data_volume)
         ):
             requested = config
-            current, config = self._resolve_keeping_runtime_settings(config)
+            current, config = self._resolve_with_console_settings(config)
             changed_fields: list[str] = []
             prepared_image: tuple[Any, bool] | None = None
             run_plan: DockerRunPlan | None = None
@@ -450,7 +450,7 @@ class Controller:
             else data_volume_lock(self.paths, config.data_volume)
         ):
             requested = config
-            current, config = self._resolve_keeping_runtime_settings(config)
+            current, config = self._resolve_with_console_settings(config)
             config = _keep_port_range(current, config)
             is_managed = (
                 current is not None
@@ -659,7 +659,14 @@ class Controller:
             if dry_run
             else data_volume_lock(self.paths, config.data_volume)
         ):
-            current, config = self._resolve_keeping_runtime_settings(config)
+            current, config = self._resolve_with_console_settings(config)
+            if current is not None and config.image_source == "default":
+                # Reset operates on an existing runtime's data. Image changes
+                # belong to start and restart or explicit host configuration.
+                existing = _with_previous_image(current, config)
+                if existing.image != config.image:
+                    current = self._resolve_runtime(existing)
+                    config = existing
             if all_projects:
                 ownership = self.runtime.recreation_ownership(config)
                 if any(value != "managed" for value in ownership.values()):
@@ -907,7 +914,11 @@ class Controller:
         else:
             status = "running"
 
-        image_name = current.configured_image if current is not None else config.image
+        image_name = (
+            current.actual_image or current.configured_image
+            if current is not None
+            else config.image
+        )
         if (
             current is not None
             and current.image_id
@@ -1730,17 +1741,12 @@ class Controller:
             "unreadable": "unknown (/health did not answer)",
         }[state]
 
-    def _resolve_keeping_runtime_settings(
+    def _resolve_with_console_settings(
         self, config: LocalCloudConfig
     ) -> tuple[RuntimeRecord | None, LocalCloudConfig]:
-        """The runtime on the data volume, and `config` with the image and
-        Console mode it runs kept (see _keep_runtime_settings)."""
+        """Resolve the runtime and inherit its Console preference."""
         current = self._resolve_runtime(config)
-        kept = _keep_runtime_settings(current, config)
-        if kept.image != config.image:
-            # The record's configured image ID belongs to the image asked for.
-            current = self._resolve_runtime(kept)
-        return current, kept
+        return current, _inherit_console(current, config)
 
     def _service_warning(self, environment: RuntimeRecord) -> str | None:
         """Name the services that failed for good, with the runtime's reason
@@ -2033,9 +2039,8 @@ class Controller:
         A moved image tag can make a restart replace the runtime with an engine
         that refuses the existing data. The data volume is kept, so the old
         image still runs it. Any other change (settings, ports) has no previous
-        configuration to restore, and the failure is reported as it was. An
-        accepted newer version (image source "upgrade") changes only the image
-        too, so it is compared with the previous image put back."""
+        configuration to restore, and the failure is reported as it was.
+        Compare settings using the previous image to detect image-only changes."""
         restore = getattr(self.runtime, "restore_previous_runtime", None)
         new_image_id = getattr(new_image, "id", None)
         previous_config = _with_previous_image(previous, config)
@@ -2802,14 +2807,6 @@ def _validate_replacement(
         )
 
 
-def _keep_runtime_settings(
-    current: RuntimeRecord | None, config: LocalCloudConfig
-) -> LocalCloudConfig:
-    """`config` with the image and Console mode of the container `current`
-    kept where nothing in this run chose them."""
-    return _inherit_console(current, _keep_runtime_image(current, config))
-
-
 def _keep_port_range(
     current: RuntimeRecord | None, config: LocalCloudConfig
 ) -> LocalCloudConfig:
@@ -2833,28 +2830,13 @@ def _keep_port_range(
 def _with_previous_image(
     previous: RuntimeRecord, config: LocalCloudConfig
 ) -> LocalCloudConfig:
-    """`config` on the image `previous` ran, when this run switched to a newer
-    version of it; otherwise `config` unchanged."""
-    if config.image_source != "upgrade" or not previous.runtime_settings:
+    """Use the previous image when comparing settings for rollback."""
+    if not previous.runtime_settings:
         return config
     image = previous.runtime_settings.get("image")
     if not isinstance(image, str) or not image or image == config.image:
         return config
     return replace(config, image=image)
-
-
-def _keep_runtime_image(
-    current: RuntimeRecord | None, config: LocalCloudConfig
-) -> LocalCloudConfig:
-    """Keep the image a managed container runs when this run's image is only
-    the built-in default: a lost active-runtime record must not turn a full
-    runtime into a lite one."""
-    if current is None or config.image_source != "default" or not current.runtime_settings:
-        return config
-    image = current.runtime_settings.get("image")
-    if not isinstance(image, str) or not image or image == config.image:
-        return config
-    return replace(config, image=image, image_source="runtime")
 
 
 def _inherit_console(

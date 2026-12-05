@@ -489,6 +489,9 @@ def render_summary(
             elif isinstance(value, (list, tuple)):
                 value = _format_port_mappings(value)
         if command == "status" and field.path == "container.configured_image":
+            actual = _resolve_path(payload, "container.actual_image")
+            if actual is not _MISSING and actual:
+                value = actual
             formatted = _resolve_path(payload, "container.image_details.formatted")
             if formatted is not _MISSING and formatted:
                 value = f"{value} {formatted}"

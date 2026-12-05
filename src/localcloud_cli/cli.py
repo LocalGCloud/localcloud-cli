@@ -630,7 +630,7 @@ def _execute(args: argparse.Namespace, observer: _ExecutionObserver | None = Non
             )
         image_update: dict[str, Any] | None = None
         if args.command in {"start", "restart"}:
-            config, image_update = _offer_newer_image(controller, args, config, observer)
+            image_update = _image_update_notice(controller, args, config, observer)
         if observer is not None:
             observer.config(args.command, config, args)
         if args.command == "start":
@@ -693,9 +693,10 @@ def _execute(args: argparse.Namespace, observer: _ExecutionObserver | None = Non
                 dry_run=args.dry_run,
             )
         if args.command == "status":
-            return _with_image_update(
-                controller.status(config), _stale_image_notice(controller, config)
-            )
+            result = controller.status(config)
+            actual_image = result.get("container", {}).get("actual_image")
+            image_config = replace(config, image=actual_image) if actual_image else config
+            return _with_image_update(result, _stale_image_notice(controller, image_config))
         if args.command == "logs":
             return controller.logs(config, tail=args.tail)
         if args.command == "env" and getattr(args, "identity", False):
@@ -760,36 +761,24 @@ def _execute(args: argparse.Namespace, observer: _ExecutionObserver | None = Non
     )
 
 
-def _offer_newer_image(
+def _image_update_notice(
     controller: Any,
     args: argparse.Namespace,
     config: LocalCloudConfig,
     observer: _ExecutionObserver | None,
-) -> tuple[LocalCloudConfig, dict[str, Any] | None]:
-    """Before start or restart: offer a newer version of the runtime's pinned
-    image. Only an explicit --pull or a yes at the prompt switches it."""
+) -> dict[str, Any] | None:
     from . import image_updates
 
     engine = getattr(controller, "runtime", None)
     if engine is None:
-        return config, None
+        return None
     explicit = bool(getattr(args, "pull_explicit", False))
-
-    def prompt(lines: list[str], question: str) -> str:
-        assert observer is not None
-        answer = observer.reporter.prompt(lines, question, input_stream=observer.input_stream)
-        observer.reporter.resume()
-        return answer
-
-    # --accept-dynamic-ports says nobody is there to answer.
-    can_ask = observer is not None and observer.can_prompt() and not args.accept_dynamic_ports
     return image_updates.consider(
         config,
         engine,
         pull_explicit=explicit and args.pull,
         no_pull=explicit and not args.pull,
         dry_run=args.dry_run,
-        ask=prompt if can_ask else None,
         notify=(
             observer.reporter.update
             if observer is not None and observer.reporter.enabled
@@ -1508,8 +1497,7 @@ def _parser() -> argparse.ArgumentParser:
                     "Run the image's lite build (the default image is lite): its "
                     "tag lite, or <version>-lite. It leaves out BigQuery ML, "
                     "JavaScript UDFs, Cloud SQL EXTERNAL_QUERY and real GKE "
-                    "clusters. The runtime keeps the build on later start and "
-                    "restart"
+                    "clusters"
                 ),
             )
             variant.add_argument(
@@ -1518,8 +1506,7 @@ def _parser() -> argparse.ArgumentParser:
                 action="store_const",
                 const=False,
                 help=(
-                    "Run the image's full build: its tag latest, or <version>. "
-                    "The runtime keeps it on later start and restart until --lite"
+                    "Run the image's full build: its tag latest, or <version>"
                 ),
             )
             command.add_argument(

@@ -126,7 +126,7 @@ DockerAccessMode = Literal["auto", "true", "false"]
 ProjectSource = Literal["flag", "config", "git", "default"]
 ConsoleSource = Literal["flag", "environment", "runtime", "config", "default"]
 ServicesSource = Literal["flag", "config", "default"]
-ImageSource = Literal["flag", "config", "environment", "runtime", "upgrade", "default"]
+ImageSource = Literal["flag", "config", "environment", "default"]
 
 
 
@@ -266,10 +266,8 @@ class LocalCloudConfig:
     # context.project). Not part of the runtime identity.
     project_source: ProjectSource = "default"
     # Where `image` came from: "flag" (--image, --lite/--full), "config"
-    # (host.image), "environment" (LOCALCLOUD_IMAGE), "runtime" (the image this
-    # data volume last ran, from the active-runtime record), "upgrade" (a newer
-    # version of the runtime's image the user accepted this run), or "default"
-    # (DEFAULT_IMAGE). Not part of the runtime identity.
+    # (host.image), "environment" (LOCALCLOUD_IMAGE), or "default" (DEFAULT_IMAGE).
+    # Not part of the runtime identity.
     image_source: ImageSource = "default"
     # Whether the gateway serves the Console: set by --ui/--no-ui,
     # host.environment.LOCALCLOUD_CONSOLE or server.console.enabled, and None
@@ -773,13 +771,6 @@ def load_config(
         elif environment_image := os.environ.get("LOCALCLOUD_IMAGE"):
             image = _non_blank_string("host.image", environment_image)
             image_source = "environment"
-        elif (
-            environment_image is None
-            and active is not None
-            and active.data_volume == selected_data_volume
-        ):
-            image = _non_blank_string("host.image", active.image)
-            image_source = "runtime"
         else:
             image = DEFAULT_IMAGE
             image_source = "default"

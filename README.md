@@ -413,33 +413,18 @@ start. `--services` outranks them for that start without clearing them, and `sta
 **Lite and full images.** `lc start` runs the lite image (`agentcloud/localcloud:lite`) by default. It has
 every service above, but BigQuery's lite edition (no BigQuery ML, JavaScript UDFs, or `EXTERNAL_QUERY` on
 Cloud SQL; Spanner's still works), and GKE creates metadata-only clusters. `--full` runs the full image
-(`:latest`, or `<version>` instead of `<version>-lite`); the runtime keeps it on later starts and restarts
-until `--lite`. See [image tags](docs/configuration.md#which-image-runs-and-where-the-choice-comes-from)
+(`:latest`, or `<version>` instead of `<version>-lite`). Pass `--full` on each invocation or set
+`host.image` to keep using the full build. See [image tags](docs/configuration.md#which-image-runs-and-where-the-choice-comes-from)
 for every published tag, including `0.1` and the CI channel `ci`.
 
 ```sh
 lc start --full
 ```
 
-**Staying current.** A runtime keeps the image it was started with. A floating tag like `lite` is
-refreshed by `--pull`; when the local copy is older than Docker Hub's, `start` and `status` say so in an
-`Image update` line (`the local lite image is 0.1.16, Docker Hub's is 0.1.17-lite; add --pull to refresh
-it`) and never pull without the flag. A version tag like `agentcloud/localcloud:0.1.8-lite` never moves by itself,
-so `start` and `restart` look for a newer version on the same channel (lite or full) and, in a terminal,
-ask before switching:
-
-```console
-A newer LocalCloud image is available for this runtime.
-  Current  agentcloud/localcloud:0.1.8-lite   (the image data volume 'localcloud-data' last ran)
-  Offered  agentcloud/localcloud:0.1.11-lite  (Docker Hub; will be pulled, 373.1 MB)
-The runtime is recreated on the new image and its data volume is migrated forward, so going back may not be possible.
-Use 0.1.11-lite now? [y/N]
-```
-
-The check reads Docker Hub's tag list at most once every 6 hours. When Docker Hub can't be reached,
-it offers newer images already on your machine instead. A "no" is remembered for that data volume
-until a newer version appears. Scripts and `--verbose` runs never switch: they get an `Image update`
-line instead. An explicit `--pull` switches without asking. Set `LOCALCLOUD_IMAGE_UPDATE_CHECK=false`
+**Staying current.** Use `--pull` to refresh a floating tag such as `lite`. When the local copy is
+older than Docker Hub's, `start` and `status` show an `Image update` line. If `host.image` or
+`LOCALCLOUD_IMAGE` pins a version, the CLI reports available updates on the same channel. Edit the
+setting or pass `--image` to choose a different version. Set `LOCALCLOUD_IMAGE_UPDATE_CHECK=false`
 to turn the check off. See [Which image runs](docs/configuration.md#which-image-runs-and-where-the-choice-comes-from).
 
 ## Commands
@@ -570,12 +555,12 @@ lc restart --dry-run
 ```
 
 **Restart with local image vs pull.** By default, `lc restart` recreates the container using the
-currently available local Docker image, without pulling. A runtime pinned to a version tag still gets the
-newer-version offer, which reads Docker Hub's tag list at most every 6 hours. Pass `--no-pull` to stay off
-the network entirely. Use `--pull` to fetch a newer image.
+local copy of the selected Docker image. A version pinned in configuration or the environment can
+still get an update notice. Pass `--no-pull` to skip the registry check or `--pull` to refresh a
+floating tag.
 
 ```sh
-lc restart                  # fast restart with current local image (e.g. after building locally)
+lc restart                  # use the local copy of the default or configured image
 lc restart --no-pull        # same, and never contacts Docker Hub
 lc restart --pull           # pull a newer image (a pinned version moves to the newest on its channel)
 ```
@@ -735,8 +720,8 @@ per-service retention limits (everything is kept by default), pass through to Lo
 any key it does not know. See [Gateway settings](docs/configuration.md#gateway-settings), which also lists
 retired keys to remove from older files.
 
-The image comes from `--image`/`--lite`/`--full`, then `host.image`, then `LOCALCLOUD_IMAGE`, then the
-image the data volume last ran, then `agentcloud/localcloud:lite`
+The image comes from `--image`, then `host.image`, then `LOCALCLOUD_IMAGE`, then `agentcloud/localcloud:lite`.
+Use `--lite` or `--full` to select a build variant
 ([details](docs/configuration.md#which-image-runs-and-where-the-choice-comes-from)).
 
 `host.docker_socket: auto` (the default) mounts the host Docker socket only when an enabled service needs
@@ -769,7 +754,7 @@ opt-out.
 | `Error [port_no_longer_available]` | Another process took a host port the runtime publishes, between the CLI's check and Docker's start, or while a stopped runtime was down | Stop whatever holds the port and retry, or `lc restart` to recreate the runtime on free ports |
 | `Error [mcp_connection_timeout]` | The `/mcp` endpoint was not ready in 10 s | `lc status` to confirm the runtime is up, then `lc mcp --connect-timeout 30` |
 | A failed `start` or `restart` error carries `rolled_back_to_image` | The newer image could not start on the existing data, so the runtime was recreated on its previous image | `lc logs --tail 200`; stay on the previous image, or pass `--image` to choose one |
-| `Image update` line after `start`/`restart` | A newer version of the runtime's pinned image exists; non-interactive runs only report it | Run the command it names, answer the prompt in a terminal, or set `LOCALCLOUD_IMAGE_UPDATE_CHECK=false` |
+| `Image update` line after `start`/`restart` | A newer version of the selected image exists | Follow the instructions in the message or set `LOCALCLOUD_IMAGE_UPDATE_CHECK=false` |
 | `Error [dry_run_pull_conflict]` | `--dry-run` was combined with `--pull` | Previews are strictly read-only — use `--dry-run --no-pull`, with the image already present locally |
 | `Error [removed_flat_config]` | `localcloud.yaml` uses a pre-1.0 flat key | The message names the replacement path — see [configuration](docs/configuration.md#removed-flat-keys) |
 | Stale containers, networks, or locks | Interrupted runs left resources behind | `lc cleanup --dry-run`, then `lc cleanup` |

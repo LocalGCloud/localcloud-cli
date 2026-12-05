@@ -1,11 +1,4 @@
-"""Offer a newer version of the image a runtime is pinned to.
-
-A runtime keeps the image its data volume last ran, so one pinned to
-`agentcloud/localcloud:0.1.8-lite` never moves on its own. Before `start` and
-`restart`, this module looks for a newer `X.Y.Z[-lite]` tag on the runtime's
-channel (lite or full) and either switches to it (the user said yes, or passed
-`--pull`) or reports it. It never changes an image without that consent.
-"""
+"""Report newer releases for the selected LocalCloud image."""
 
 from __future__ import annotations
 
@@ -16,7 +9,7 @@ import re
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -56,9 +49,7 @@ CHECK_ENV = "LOCALCLOUD_IMAGE_UPDATE_CHECK"
 _FALSE = {"0", "false", "no", "off"}
 
 Channel = Literal["lite", "full"]
-Action = Literal["accepted", "adopted", "declined", "reported"]
 # Shows lines and a question, returns the answer typed.
-Ask = Callable[[list[str], str], str]
 
 
 @dataclass(frozen=True)
@@ -126,12 +117,12 @@ def newest(current: ImageRef, tags: Iterable[str]) -> ImageRef | None:
     return best
 
 
-# --- Remembered answers -------------------------------------------------------
+# --- Registry cache -------------------------------------------------------
 
 
 class UpdateStore:
-    """`image-updates.json` in the CLI home: the registry's last answer, the
-    offline backoff, and the versions a user declined per data volume.
+    """`image-updates.json` in the CLI home: the registry's last answer and
+    offline backoff.
 
     Every read tolerates a missing, unreadable or foreign file (it reads as
     empty) and every write is best-effort, so this state never fails a command.
@@ -184,26 +175,6 @@ class UpdateStore:
     def remember_offline(self, now: float) -> None:
         state = self._load()
         state["offline_until"] = _stamp(now + OFFLINE_BACKOFF_SECONDS)
-        self._save(state)
-
-    # Declined offers
-
-    def declined(self, data_volume: str, channel: str) -> str | None:
-        """The tag last declined on this data volume and channel."""
-        declined = self._load().get("declined")
-        volume = declined.get(data_volume) if isinstance(declined, dict) else None
-        tag = volume.get(channel) if isinstance(volume, dict) else None
-        return tag if isinstance(tag, str) else None
-
-    def remember_declined(self, data_volume: str, channel: str, tag: str) -> None:
-        state = self._load()
-        declined = state.get("declined")
-        if not isinstance(declined, dict):
-            declined = state["declined"] = {}
-        volume = declined.get(data_volume)
-        if not isinstance(volume, dict):
-            volume = declined[data_volume] = {}
-        volume[channel] = tag
         self._save(state)
 
     # File
@@ -441,26 +412,17 @@ def consider(
     pull_explicit: bool = False,
     no_pull: bool = False,
     dry_run: bool = False,
-    ask: Ask | None = None,
     store: UpdateStore | None = None,
     now: float | None = None,
     transport: httpx.BaseTransport | None = None,
     notify: Callable[[str], None] | None = None,
-) -> tuple[LocalCloudConfig, dict[str, Any] | None]:
-    """Before start or restart: `config`, switched to a newer image when the
-    user consents, and the `image_update` result field (None: nothing to say).
-
-    `pull_explicit` is an explicit --pull (it adopts the newest image without
-    asking), `no_pull` an explicit --no-pull (local images only), and `ask`
-    prompts the user; None means this run cannot prompt, so a newer image is
-    only reported. `notify` hears about a registry request before it is made.
-    Never raises: a failed lookup means nothing to offer.
-    """
+) -> dict[str, Any] | None:
+    """Report a newer image if available, respecting the command's pull options."""
     if dry_run or not enabled(config.environment):
-        return config, None
+        return None
     current = parse_ref(config.image)
     if current is None:
-        return config, stale_floating(
+        return stale_floating(
             config,
             engine,
             refresh=pull_explicit,
@@ -470,8 +432,8 @@ def consider(
             transport=transport,
             notify=notify,
         )
-    if config.image_source not in {"runtime", "config", "environment"}:
-        return config, None
+    if config.image_source not in {"config", "environment"}:
+        return None
     store = store or UpdateStore(HostPaths.from_environment().home / STATE_FILE)
     try:
         candidate = discover(
@@ -485,31 +447,11 @@ def consider(
             notify=notify,
         )
     except Exception:  # The offer is a convenience; it never fails a command.
-        return config, None
+        return None
     if candidate is None:
-        return config, None
+        return None
 
-    offered = candidate.ref
-    if config.image_source != "runtime":
-        return config, _update(config, current, candidate, "reported")
-    if pull_explicit:
-        return _switched(config, offered), _update(
-            config, current, candidate, "adopted"
-        )
-    if store.declined(config.data_volume, offered.channel) == offered.tag:
-        return config, None
-    if ask is None:
-        return config, _update(config, current, candidate, "reported")
-    answer = ask(
-        offer_lines(config, current, candidate, no_pull=no_pull),
-        f"Use {offered.tag} now? [y/N] ",
-    )
-    if answer.strip().lower() in {"y", "yes"}:
-        return _switched(config, offered), _update(
-            config, current, candidate, "accepted"
-        )
-    store.remember_declined(config.data_volume, offered.channel, offered.tag)
-    return config, _update(config, current, candidate, "declined")
+    return _update(config, current, candidate)
 
 
 # Floating tags the CLI selects, by channel: `lite` (the default) and `latest` (--full).
@@ -584,85 +526,24 @@ def stale_floating(
     }
 
 
-def offer_lines(
-    config: LocalCloudConfig, current: ImageRef, candidate: Candidate, *, no_pull: bool = False
-) -> list[str]:
-    """The prompt's explanation, above its question."""
-    width = max(len(current.image), len(candidate.ref.image))
-    return [
-        "A newer LocalCloud image is available for this runtime.",
-        f"  Current  {current.image:<{width}}  "
-        f"(the image data volume {config.data_volume!r} last ran)",
-        f"  Offered  {candidate.ref.image:<{width}}  ({_whereabouts(candidate, no_pull)})",
-        "The runtime is recreated on the new image and its data volume is migrated "
-        "forward, so going back may not be possible.",
-    ]
-
-
-def _switched(config: LocalCloudConfig, offered: ImageRef) -> LocalCloudConfig:
-    # "upgrade" is not "default", so the controller keeps it instead of the
-    # running container's image, and the run records it for later runs.
-    return replace(config, image=offered.image, image_source="upgrade")
-
-
-def _whereabouts(candidate: Candidate, no_pull: bool) -> str:
-    if candidate.source == "local":
-        reason = "--no-pull skips Docker Hub" if no_pull else "Docker Hub could not be reached"
-        return f"found locally; {reason}"
-    if candidate.local:
-        return "Docker Hub; already available locally"
-    size = f", {_format_size(candidate.size)}" if candidate.size else ""
-    return f"Docker Hub; will be pulled{size}"
-
-
 def _update(
-    config: LocalCloudConfig, current: ImageRef, candidate: Candidate, action: Action
+    config: LocalCloudConfig, current: ImageRef, candidate: Candidate
 ) -> dict[str, Any]:
     offered = candidate.ref
-    switch = f"lc restart --image {offered.image}"
-    reason: str | None = None
     if config.image_source == "config":
         where = f" in {config.config_path}" if config.config_path is not None else ""
         reason = f"host.image{where} pins {current.tag}"
         switch = f"set host.image to {offered.image}{where}"
-    elif config.image_source == "environment":
+    else:
         reason = f"LOCALCLOUD_IMAGE pins {current.tag}"
         switch = f"set LOCALCLOUD_IMAGE={offered.image}"
-    if action == "adopted":
-        summary = (
-            f"switched from {current.tag} to {offered.tag}: --pull takes the newest "
-            f"{offered.channel} image"
-        )
-    elif action == "accepted":
-        summary = f"switched from {current.tag} to {offered.tag}"
-    elif action == "declined":
-        summary = (
-            f"kept {current.tag}; {offered.tag} is not offered again for data volume "
-            f"{config.data_volume!r}"
-        )
-    elif reason is not None:
-        summary = f"{offered.tag} is available, but {reason}; {switch}"
-    else:
-        summary = (
-            f"{offered.tag} is available (this runtime runs {current.tag}); "
-            f"switch with: {switch}"
-        )
     return {
         "current": current.image,
         "available": offered.image,
         "source": candidate.source,
         "local": candidate.local,
-        "action": action,
+        "action": "reported",
         "reason": reason,
         "switch": switch,
-        "summary": summary,
+        "summary": f"{offered.tag} is available, but {reason}; {switch}",
     }
-
-
-def _format_size(size: int) -> str:
-    amount = float(size)
-    for unit in ("B", "KB", "MB", "GB"):
-        if amount < 1000 or unit == "GB":
-            break
-        amount /= 1000
-    return f"{amount:.0f} {unit}" if unit in {"B", "KB"} else f"{amount:.1f} {unit}"

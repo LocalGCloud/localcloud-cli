@@ -2787,7 +2787,7 @@ class _Engine:
 
 
 def _pin_runtime_image(
-    monkeypatch: pytest.MonkeyPatch, image: str = "agentcloud/localcloud:0.1.8-lite"
+    monkeypatch: pytest.MonkeyPatch, image: str = "localcloud-go:example-full-arm64"
 ) -> None:
     """Record a runtime that last ran `image`, as `lc start` leaves it."""
     from localcloud_cli.config import HostPaths
@@ -2814,17 +2814,14 @@ def _pin_runtime_image(
 
 @pytest.fixture
 def offer_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    from dataclasses import replace
-
     from localcloud_cli import image_updates
 
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(FakeController, "runtime", _Engine(set()), raising=False)
 
-    def consider(config: Any, engine: Any, **kwargs: Any) -> tuple[Any, Any]:
+    def consider(config: Any, engine: Any, **kwargs: Any) -> dict[str, str]:
         calls.append({"config": config, "engine": engine, **kwargs})
-        offered = replace(config, image="agentcloud/localcloud:0.1.11-lite", image_source="upgrade")
-        return offered, {"action": "accepted", "summary": "switched"}
+        return {"action": "reported", "summary": "update available"}
 
     monkeypatch.setattr(image_updates, "consider", consider)
     return calls
@@ -2858,12 +2855,11 @@ def test_start_and_restart_consider_a_newer_image(
         dry_run,
     )
     assert call["engine"] is FakeController.instance.runtime
-    assert call["ask"] is None  # No observer, no prompt.
     command, selected = FakeController.instance.calls[-1]
     assert command == argv[0]
-    assert selected.image == "agentcloud/localcloud:0.1.11-lite"
+    assert selected.image == "agentcloud/localcloud:lite"
     if not dry_run:
-        assert result["image_update"] == {"action": "accepted", "summary": "switched"}
+        assert result["image_update"] == {"action": "reported", "summary": "update available"}
 
 
 @pytest.mark.parametrize("command", ["stop", "status", "reset"])
@@ -2874,96 +2870,30 @@ def test_other_commands_never_consider_a_newer_image(
     assert offer_calls == []
 
 
-def _interactive_observer(answer: str) -> tuple[Any, io.StringIO]:
-    from localcloud_cli.cli import _ExecutionObserver
-    from localcloud_cli.output import LifecycleReporter
-
-    class TtyBuffer(io.StringIO):
-        def isatty(self) -> bool:
-            return True
-
-    output = TtyBuffer()
-    reporter = LifecycleReporter(stream=output, environ={"TERM": "xterm-256color"}, fps=1)
-    reporter.start("Starting…")
-    return _ExecutionObserver(reporter, input_stream=TtyBuffer(answer)), output
-
-
+@pytest.mark.parametrize("command", ["start", "restart"])
 @pytest.mark.parametrize(
-    ("answer", "image", "action"),
+    ("flags", "image", "source"),
     [
-        ("y\n", "agentcloud/localcloud:0.1.10-lite", "accepted"),
-        ("n\n", "agentcloud/localcloud:0.1.8-lite", "declined"),
+        ([], "agentcloud/localcloud:lite", "default"),
+        (["--pull"], "agentcloud/localcloud:lite", "default"),
+        (["--no-pull"], "agentcloud/localcloud:lite", "default"),
+        (["--full"], "agentcloud/localcloud:latest", "flag"),
+        (["--image", "localcloud-go:another-build"], "localcloud-go:another-build", "flag"),
     ],
 )
-def test_restart_asks_in_a_terminal(
-    monkeypatch: pytest.MonkeyPatch, answer: str, image: str, action: str
-) -> None:
-    monkeypatch.delenv("LOCALCLOUD_IMAGE_UPDATE_CHECK")
-    monkeypatch.setattr(
-        FakeController, "runtime", _Engine({"0.1.8-lite", "0.1.10-lite"}), raising=False
-    )
-    _pin_runtime_image(monkeypatch)
-    observer, output = _interactive_observer(answer)
-
-    # --no-pull keeps the lookup local, so the test needs no registry.
-    result = _execute(_parser().parse_args(["restart", "--no-pull"]), observer)
-    observer.reporter.close()
-
-    assert FakeController.instance.calls[-1][1].image == image
-    assert result["image_update"]["action"] == action
-    rendered = output.getvalue()
-    assert "A newer LocalCloud image is available for this runtime." in rendered
-    assert "Use 0.1.10-lite now? [y/N] " in rendered
-
-
-def test_accept_dynamic_ports_never_asks(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("LOCALCLOUD_IMAGE_UPDATE_CHECK")
-    monkeypatch.setattr(
-        FakeController, "runtime", _Engine({"0.1.8-lite", "0.1.10-lite"}), raising=False
-    )
-    _pin_runtime_image(monkeypatch)
-    observer, output = _interactive_observer("y\n")
-
-    result = _execute(
-        _parser().parse_args(["start", "--no-pull", "--accept-dynamic-ports"]), observer
-    )
-    observer.reporter.close()
-
-    assert FakeController.instance.calls[-1][1].image == "agentcloud/localcloud:0.1.8-lite"
-    assert result["image_update"]["action"] == "reported"
-    assert "[y/N]" not in output.getvalue()
-
-
-def test_explicit_pull_switches_a_pinned_runtime_without_asking(
+def test_lifecycle_commands_ignore_the_saved_image(
     monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    flags: list[str],
+    image: str,
+    source: str,
 ) -> None:
-    import respx
-
-    from localcloud_cli import image_updates
-
-    monkeypatch.delenv("LOCALCLOUD_IMAGE_UPDATE_CHECK")
-    monkeypatch.setattr(FakeController, "runtime", _Engine({"0.1.8-lite"}), raising=False)
     _pin_runtime_image(monkeypatch)
-    observer, output = _interactive_observer("n\n")
-    page = {
-        "next": None,
-        "results": [
-            {"name": "0.1.11-lite", "images": [{"architecture": "arm64", "size": 10}]},
-        ],
-    }
-    with respx.mock() as hub:
-        hub.get(image_updates.REGISTRY_TAGS_URL).respond(json=page)
-        result = _execute(_parser().parse_args(["restart", "--pull"]), observer)
-    observer.reporter.close()
+
+    _execute(_parser().parse_args([command, *flags]))
 
     selected = FakeController.instance.calls[-1][1]
-    assert (selected.image, selected.image_source) == (
-        "agentcloud/localcloud:0.1.11-lite",
-        "upgrade",
-    )
-    assert FakeController.instance.pull_calls[-1] == ("restart", True)
-    assert result["image_update"]["action"] == "adopted"
-    assert "[y/N]" not in output.getvalue()
+    assert (selected.image, selected.image_source) == (image, source)
 
 
 def test_declined_port_mapping_leaves_the_animation_stopped() -> None:
@@ -3030,8 +2960,8 @@ def test_command_config_loads_active_runtime_for_selected_volume_not_last_active
 
     assert selected.data_volume == "vol-a"
     assert (selected.image, selected.image_source) == (
-        "agentcloud/localcloud:0.1.8-lite",
-        "runtime",
+        "agentcloud/localcloud:lite",
+        "default",
     )
     assert selected.container_name == "localcloud-a"
     assert selected.network_name == "net-a"

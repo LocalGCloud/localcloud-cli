@@ -1800,21 +1800,24 @@ def test_container_lc_did_not_create_starts_without_a_ui_flag(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("command", ["start", "restart"])
-def test_a_lost_record_does_not_turn_a_full_runtime_lite(
-    tmp_path: Path, command: str
+@pytest.mark.parametrize("saved_runtime", [False, True])
+def test_plain_lifecycle_command_uses_default_image(
+    tmp_path: Path, command: str, saved_runtime: bool
 ) -> None:
     controller, runtime, paths = _controller(tmp_path)
-    full = _config(tmp_path, paths=paths, lite=False)
-    runtime.record = _record(full)
-    assert load_active_runtime(paths) is None
+    custom = _config(tmp_path, paths=paths, image="localcloud-go:example-full-arm64")
+    runtime.record = _record(custom)
+    if saved_runtime:
+        controller._record_active(runtime.record, custom)
 
-    result = getattr(controller, command)(_config(tmp_path, paths=paths))
+    plain = _config(tmp_path, paths=paths)
+    assert (plain.image, plain.image_source) == ("agentcloud/localcloud:lite", "default")
+    result = getattr(controller, command)(plain)
 
-    assert result["status"] != "reconfigured"
-    assert "changed_fields" not in result
-    assert runtime.record.configured_image == "agentcloud/localcloud:latest"
+    assert result["status"] == "reconfigured"
+    assert runtime.record.configured_image == plain.image
     active = load_active_runtime(paths)
-    assert active is not None and active.image == "agentcloud/localcloud:latest"
+    assert active is not None and active.image == plain.image
 
 
 def test_lite_flag_still_replaces_a_full_runtime(tmp_path: Path) -> None:
@@ -1825,24 +1828,6 @@ def test_lite_flag_still_replaces_a_full_runtime(tmp_path: Path) -> None:
 
     assert result["status"] == "reconfigured"
     assert runtime.record.configured_image == "agentcloud/localcloud:lite"
-
-
-def test_start_records_the_image_and_a_plain_restart_reuses_it(
-    tmp_path: Path,
-) -> None:
-    controller, runtime, paths = _controller(tmp_path)
-
-    controller.start(_config(tmp_path, paths=paths, lite=False))
-    active = load_active_runtime(paths)
-    assert active is not None and active.image == "agentcloud/localcloud:latest"
-
-    plain = _config(tmp_path, paths=paths)
-    assert (plain.image, plain.image_source) == ("agentcloud/localcloud:latest", "runtime")
-    result = controller.restart(plain)
-
-    assert result["status"] == "restarted"
-    assert "changed_fields" not in result
-    assert runtime.record.configured_image == "agentcloud/localcloud:latest"
 
 
 def test_start_of_a_stopped_runtime_does_not_count_the_registry_check(
@@ -2125,6 +2110,18 @@ def test_reset_replacement_never_pulls_the_image(tmp_path: Path) -> None:
     assert FakeJavaClient.reset_projects == [config.project]
 
 
+def test_reset_uses_an_existing_custom_image_without_recreating(tmp_path: Path) -> None:
+    controller, runtime, paths = _controller(tmp_path)
+    custom = _config(tmp_path, paths=paths, image="localcloud-go:example-full-arm64")
+    runtime.record = _record(custom)
+
+    controller.reset(_config(tmp_path, paths=paths))
+
+    assert runtime.removes == []
+    assert runtime.creates == 0
+    assert FakeJavaClient.reset_projects == [custom.project]
+
+
 def test_reset_creation_never_pulls_the_image(tmp_path: Path) -> None:
     controller, runtime, paths = _controller(tmp_path)
     config = _config(tmp_path, paths=paths)
@@ -2194,14 +2191,13 @@ def test_status_looks_up_details_for_the_image_it_renders(tmp_path: Path) -> Non
     config = _config(tmp_path, paths=paths)
     runtime.record = replace(
         _record(config),
-        configured_image="example/custom-localcloud:latest",
+        actual_image="example/custom-localcloud:latest",
     )
 
     result = controller.status(config)
 
-    assert result["container"]["configured_image"] == (
-        "example/custom-localcloud:latest"
-    )
+    assert result["container"]["configured_image"] == config.image
+    assert result["container"]["actual_image"] == "example/custom-localcloud:latest"
     assert runtime.image_details_images == ["example/custom-localcloud:latest"]
 
 
@@ -4063,47 +4059,13 @@ def test_a_selection_run_reports_an_endpoint_outside_the_published_set(
     assert "SDK environment is not exported" in result["warning"]
 
 
-# --- Newer image offer ------------------------------------------------------
+# --- Image-change rollback ---------------------------------------------------
 
 _PINNED = "agentcloud/localcloud:0.1.8-lite"
 _OFFERED = "agentcloud/localcloud:0.1.11-lite"
 
 
-def _upgraded(config: LocalCloudConfig) -> LocalCloudConfig:
-    return replace(config, image=_OFFERED, image_source="upgrade")
-
-
-@pytest.mark.parametrize("command", ["start", "restart"])
-def test_an_accepted_upgrade_replaces_the_runtime_and_is_kept(
-    tmp_path: Path, command: str
-) -> None:
-    controller, runtime, paths = _controller(tmp_path)
-    controller.start(_config(tmp_path, paths=paths, image=_PINNED))
-    plain = _config(tmp_path, paths=paths)
-    assert (plain.image, plain.image_source) == (_PINNED, "runtime")
-
-    result = getattr(controller, command)(_upgraded(plain))
-
-    assert result["status"] in {"reconfigured", "started", "restarted"}
-    assert runtime.record is not None and runtime.record.configured_image == _OFFERED
-    # The record keeps the new image, so later plain runs stay on it.
-    later = _config(tmp_path, paths=paths)
-    assert (later.image, later.image_source) == (_OFFERED, "runtime")
-    assert controller.restart(later).get("changed_fields") is None
-
-
-def test_an_upgrade_is_not_undone_by_the_running_container_image(tmp_path: Path) -> None:
-    controller, runtime, paths = _controller(tmp_path)
-    config = _config(tmp_path, paths=paths, image=_PINNED)
-    runtime.record = _record(config)
-
-    current, kept = controller._resolve_keeping_runtime_settings(_upgraded(config))
-
-    assert current is not None
-    assert (kept.image, kept.image_source) == (_OFFERED, "upgrade")
-
-
-def test_restart_restores_the_previous_runtime_when_the_upgrade_fails(
+def test_restart_restores_the_previous_runtime_when_an_image_change_fails(
     tmp_path: Path,
 ) -> None:
     controller, runtime, paths = _controller(tmp_path)
@@ -4114,25 +4076,24 @@ def test_restart_restores_the_previous_runtime_when_the_upgrade_fails(
     )
 
     with pytest.raises(HostError) as raised:
-        controller.restart(_upgraded(config))
+        controller.restart(replace(config, image=_OFFERED))
 
     assert [record.image_id for record in runtime.restore_calls] == ["sha256:old"]
     assert runtime.record is not None
     assert runtime.record.configured_image == _PINNED
     assert raised.value.details["previous_runtime_restored"] is True
-    # The failed upgrade is not recorded, so the next run offers it again.
     active = load_active_runtime(paths)
     assert active is None or active.image != _OFFERED
 
 
-def test_a_failed_upgrade_with_other_changes_is_not_restored(tmp_path: Path) -> None:
+def test_a_failed_image_change_with_other_changes_is_not_restored(tmp_path: Path) -> None:
     controller, runtime, paths = _controller(tmp_path)
     config = _config(tmp_path, paths=paths, image=_PINNED)
     runtime.record = _record(config, image_id="sha256:old")
     runtime.create_error = HostError("environment_create_failed", "new settings failed")
 
     with pytest.raises(HostError):
-        controller.restart(replace(_upgraded(config), memory="8g"))
+        controller.restart(replace(config, image=_OFFERED, memory="8g"))
 
     assert runtime.restore_calls == []
 

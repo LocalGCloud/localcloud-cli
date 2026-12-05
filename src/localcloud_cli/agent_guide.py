@@ -127,12 +127,10 @@ unknown IDs fail startup. `host.data_volume` selects durable runtime identity
 and may be overridden with `--data-volume`. `context.project` and
 `context.user` select invocation context and may be overridden with
 `--project-id` and `--user`; they never affect Docker identity. If
-`host.image` is omitted, `LOCALCLOUD_IMAGE` wins; if that is also unset, the
-selected active runtime's recorded image wins, then the CLI default. When that
-recorded image is a version tag (such as `0.1.8-lite`) and a newer version is
-published, a non-interactive `start` or `restart` only reports it in
-`image_update`. Switching migrates the data volume forward, so leave the choice
-to the user rather than passing `--pull` to accept it.
+`host.image` is omitted, `LOCALCLOUD_IMAGE` wins, followed by the CLI default
+(`agentcloud/localcloud:lite`). Pass `--image` to explicitly select a custom
+image for this invocation. For version tags pinned by configuration or the
+host environment, `image_update` can report a newer version.
 
 `host.docker_socket: auto` automatically mounts the Docker socket when an
 enabled service declares that runtime dependency. Set it to `true` to always

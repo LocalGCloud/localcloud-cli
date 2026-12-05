@@ -116,6 +116,18 @@ def test_status_summary_shows_doctor_image_details_next_to_image(
     assert not any(line.startswith("Image status") for line in lines)
 
 
+def test_status_summary_shows_the_actual_image_of_an_existing_container() -> None:
+    payload = {
+        "status": "running",
+        "container": {
+            "configured_image": "agentcloud/localcloud:lite",
+            "actual_image": "localcloud-go:example-full-arm64",
+        },
+    }
+
+    assert "Image  localcloud-go:example-full-arm64" in render_summary("status", payload)
+
+
 def test_stop_summary_includes_stopped_container_identity() -> None:
     payload = {
         "status": "stopped",

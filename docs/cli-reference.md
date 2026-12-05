@@ -89,22 +89,18 @@ lc start --memory 8g --image myrepo/localcloud:dev --services gcs,pubsub,firesto
 - `--full` runs the selected image's full build: tag `latest` for `lite`, `<version>` for `<version>-lite`.
   `--lite` goes back to the lite build, which is the default. Lite has BigQuery's lite edition (no BigQuery
   ML, JavaScript UDFs, or `EXTERNAL_QUERY` on Cloud SQL) and creates metadata-only GKE clusters; every
-  service is still available. A runtime keeps the build it was started with on later `start` and
-  `restart`, unless `host.image` or `LOCALCLOUD_IMAGE` names another; without its record in
-  `active-runtime.json`, the CLI keeps the image the container runs. An image pinned by digest
-  (`name:tag@sha256:…`) keeps its build: `--lite` or `--full` fails when it would have to switch it.
+  service is still available. Use the build flag on each invocation, or set `host.image`.
+  An image pinned by digest (`name:tag@sha256:…`) keeps its build. `--lite` or `--full` fails when it
+  would have to switch it.
   Available on `start` and `restart`.
 - `--services` overrides `services.enabled` with a comma-separated list of service IDs, or `default` to use the built-in set. It also overrides service choices saved on the data volume for that start, without clearing them ([details](configuration.md#which-services-run-and-where-each-choice-comes-from)).
 - `--tail [SECONDS]` sets how long `start` and `restart` stream the container log after the runtime is ready. The default is 5 seconds; `--tail 0` skips it, and `--tail` with no value streams until you press Ctrl-C. (`lc logs --tail LINES` is a different option: it counts lines.)
 - `--skip-config-validation` (or `LOCALCLOUD_SKIP_CONFIG_VALIDATION=1`) skips the CLI's own checks of `localcloud.yaml` when they disagree with what a newer image accepts. The file is still passed through unchanged; see [Configuration](configuration.md#removed-flat-keys). Available on `start`, `restart`, and `reset`.
 - `--pull` is enabled by default: checks for a newer image on Docker Hub and pulls only if an update is available. `--no-pull` uses the locally available image only (pulling only if absent locally).
-- A runtime pinned to a version tag (such as `agentcloud/localcloud:0.1.8-lite`) is checked for a
-  newer version on its channel, lite or full. In a terminal, `start` and `restart` ask before
-  switching; elsewhere the result carries an `Image update` line. Passing `--pull` explicitly switches
-  without asking, and `--no-pull` looks only at local images. Switching migrates the data volume
-  forward. The check reads Docker Hub at most once every 6 hours, and
-  `LOCALCLOUD_IMAGE_UPDATE_CHECK=false` turns it off. A floating tag (`lite`, `latest`) is never
-  switched, but `start` and `status` say when the local copy is older than Docker Hub's.
+- For a version pinned by `host.image` or `LOCALCLOUD_IMAGE`, `start` and `restart` report newer
+  versions on the same channel. Change the setting or pass `--image` to switch. For floating tags
+  (`lite`, `latest`), `start` and `status` can report when the local copy is older than Docker Hub's.
+  Set `LOCALCLOUD_IMAGE_UPDATE_CHECK=false` to disable notices.
   See [Which image runs](configuration.md#which-image-runs-and-where-the-choice-comes-from).
 - New runtimes prefer the canonical host ports. If that complete set is unavailable,
   the CLI proposes one contiguous mapping from `5508-5539`, then `5821-5840`,
@@ -247,15 +243,15 @@ lc logs --tail 500
 
 ### `restart`
 
-Stops the running container and starts with the image (preserving persistent volume state and reapplying volatile seed data). Unlike `start`, `restart` does not check the remote registry for a newer image under the same tag by default (`--no-pull`), using the currently available local image (e.g. `lite`). A runtime pinned to a version tag still gets the [newer-version offer](configuration.md#which-image-runs-and-where-the-choice-comes-from), which reads Docker Hub's tag list at most once every 6 hours; pass `--no-pull` explicitly to keep `restart` off the network.
+Stops the running container and starts with the image (preserving persistent volume state and reapplying volatile seed data). Unlike `start`, `restart` does not check the remote registry for a newer image under the same tag by default (`--no-pull`), using the currently available local image (e.g. `lite`). A version pinned in configuration or the environment can still get an [update notice](configuration.md#which-image-runs-and-where-the-choice-comes-from). Pass `--no-pull` explicitly to skip the registry check.
 
 `restart` recreates a managed runtime, so it picks up an image tag that has moved since the
 runtime was created. If that image cannot start on the existing data (for example a newer engine
 refuses a schema migration), `restart` fails and then recreates the runtime on the image it was
 running, so the runtime is not left missing. The error says so (`rolled_back_to_image`). Nothing
 is restored when the settings changed too, or when the old image is gone; the error then carries
-`rollback_error`. The same rollback applies when you accept a newer version of a pinned image and it
-fails to start. The previous image may then refuse a data volume the new one already migrated.
+`rollback_error`. Rollback also applies when the command selects a different image tag and the
+replacement fails. The previous image may refuse a data volume the new one already migrated.
 
 `start`, `restart` and `status` warn when the Cloud SQL MySQL companion could not start because
 its host port is held by another container or process. The server starts the companion on demand

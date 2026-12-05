@@ -510,7 +510,7 @@ def test_data_volume_precedence_is_cli_yaml_active_then_default(
     )
 
 
-def test_image_precedence_is_yaml_environment_scoped_active_then_default(
+def test_image_precedence_ignores_active_runtime(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -518,7 +518,7 @@ def test_image_precedence_is_yaml_environment_scoped_active_then_default(
     save_active_runtime(paths, _active())
 
     selected = load_config(directory=tmp_path, paths=paths)
-    assert selected.image == "registry.example/localcloud:active"
+    assert selected.image == DEFAULT_IMAGE
 
     selected = load_config(
         directory=tmp_path,
@@ -1434,7 +1434,7 @@ def test_image_records_where_it_came_from(
         paths,
         _active(data_volume=DEFAULT_DATA_VOLUME, image="agentcloud/localcloud:latest"),
     )
-    assert load_config(directory=tmp_path, paths=paths).image_source == "runtime"
+    assert load_config(directory=tmp_path, paths=paths).image_source == "default"
     monkeypatch.setenv("LOCALCLOUD_IMAGE", "registry.example/localcloud:env")
     assert load_config(directory=tmp_path, paths=paths).image_source == "environment"
     (tmp_path / "localcloud.yaml").write_text(
@@ -1443,18 +1443,16 @@ def test_image_records_where_it_came_from(
     assert load_config(directory=tmp_path, paths=paths).image_source == "config"
 
 
-def test_a_runtime_started_full_stays_full(tmp_path: Path) -> None:
+def test_a_runtime_started_full_defaults_to_lite(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     save_active_runtime(
         paths,
         _active(data_volume=DEFAULT_DATA_VOLUME, image="agentcloud/localcloud:latest"),
     )
 
-    assert load_config(directory=tmp_path, paths=paths).image == (
+    assert load_config(directory=tmp_path, paths=paths).image == DEFAULT_IMAGE
+    assert load_config(directory=tmp_path, paths=paths, lite=False).image == (
         "agentcloud/localcloud:latest"
-    )
-    assert load_config(directory=tmp_path, paths=paths, lite=True).image == (
-        "agentcloud/localcloud:lite"
     )
 
 
