@@ -29,6 +29,28 @@
     "check_interval_hours": 24,
     "image": ""
   },
+  "data_central": {
+    "enabled": false,
+    "endpoint": "",
+    "auth": {
+      "mode": "none",
+      "token_env": "",
+      "oidc_audience": "",
+      "client_cert_path": "",
+      "client_key_path": "",
+      "ca_cert_path": ""
+    },
+    "verification": {
+      "verify_manifest_signature": true,
+      "verify_chunk_sha256": true,
+      "public_key_path": ""
+    },
+    "cache": {
+      "dir": "",
+      "max_disk_bytes": 21474836480
+    },
+    "datasets": []
+  },
   "server": {
     "data_dir": "/var/lib/localcloud",
     "gateway": {

@@ -61,6 +61,7 @@ CONFIG_FIELDS = {
     "tls",
     "mcp",
     "updater",
+    "data_central",
     "server",
     "services",
     "infrastructure",
@@ -69,6 +70,45 @@ CONFIG_FIELDS = {
 CONTEXT_FIELDS = {"project", "user"}
 TLS_FIELDS = {"enabled", "port", "certificate", "private_key"}
 MCP_FIELDS = {"write", "destructive", "allow_remote"}
+DATA_CENTRAL_FIELDS = {
+    "enabled",
+    "endpoint",
+    "auth",
+    "verification",
+    "cache",
+    "datasets",
+}
+DATA_CENTRAL_AUTH_FIELDS = {
+    "mode",
+    "token_env",
+    "oidc_audience",
+    "client_cert_path",
+    "client_key_path",
+    "ca_cert_path",
+}
+DATA_CENTRAL_VERIFICATION_FIELDS = {
+    "verify_manifest_signature",
+    "verify_chunk_sha256",
+    "public_key_path",
+}
+DATA_CENTRAL_CACHE_FIELDS = {"dir", "max_disk_bytes"}
+DATA_CENTRAL_DATASET_FIELDS = {
+    "id",
+    "engine",
+    "version",
+    "sync_mode",
+    "local_target",
+    "mutability",
+    "on_schema_drift",
+}
+DATA_CENTRAL_TARGET_FIELDS = {
+    "project",
+    "dataset",
+    "instance",
+    "database",
+    "host",
+    "port",
+}
 HOST_CONFIG_FIELDS = {
     "data_volume",
     "backup_dir",
@@ -1095,6 +1135,71 @@ def _validate_config_document(
         _invalid_config(
             "infrastructure must be an object", value=infrastructure
         )
+
+    data_central = raw.get("data_central")
+    if data_central is not None:
+        if not isinstance(data_central, dict):
+            _invalid_config("data_central must be an object or null", value=data_central)
+        else:
+            unknown_dc = sorted(set(data_central) - DATA_CENTRAL_FIELDS)
+            _enforce_or_record(
+                skip_validation,
+                diagnostics,
+                bool(unknown_dc),
+                "Unknown data_central fields",
+                fields=unknown_dc,
+            )
+            for sub_name, allowed in (
+                ("auth", DATA_CENTRAL_AUTH_FIELDS),
+                ("verification", DATA_CENTRAL_VERIFICATION_FIELDS),
+                ("cache", DATA_CENTRAL_CACHE_FIELDS),
+            ):
+                sub = data_central.get(sub_name)
+                if sub is not None:
+                    if not isinstance(sub, dict):
+                        _invalid_config(f"data_central.{sub_name} must be an object or null", value=sub)
+                    else:
+                        unknown_sub = sorted(set(sub) - allowed)
+                        _enforce_or_record(
+                            skip_validation,
+                            diagnostics,
+                            bool(unknown_sub),
+                            f"Unknown data_central.{sub_name} fields",
+                            fields=unknown_sub,
+                        )
+            datasets = data_central.get("datasets")
+            if datasets is not None:
+                if not isinstance(datasets, list):
+                    _invalid_config("data_central.datasets must be a list or null", value=datasets)
+                else:
+                    for idx, item in enumerate(datasets):
+                        if not isinstance(item, dict):
+                            _invalid_config(f"data_central.datasets[{idx}] must be an object", value=item)
+                            continue
+                        unknown_ds = sorted(set(item) - DATA_CENTRAL_DATASET_FIELDS)
+                        _enforce_or_record(
+                            skip_validation,
+                            diagnostics,
+                            bool(unknown_ds),
+                            f"Unknown data_central.datasets[{idx}] fields",
+                            fields=unknown_ds,
+                        )
+                        target = item.get("local_target")
+                        if target is not None:
+                            if not isinstance(target, dict):
+                                _invalid_config(
+                                    f"data_central.datasets[{idx}].local_target must be an object",
+                                    value=target,
+                                )
+                            else:
+                                unknown_tgt = sorted(set(target) - DATA_CENTRAL_TARGET_FIELDS)
+                                _enforce_or_record(
+                                    skip_validation,
+                                    diagnostics,
+                                    bool(unknown_tgt),
+                                    f"Unknown data_central.datasets[{idx}].local_target fields",
+                                    fields=unknown_tgt,
+                                )
 
 
 def _reject_flat_config(raw: dict[object, object]) -> None:
