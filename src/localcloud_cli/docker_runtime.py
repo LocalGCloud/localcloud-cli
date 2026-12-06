@@ -695,6 +695,8 @@ class DockerRuntime:
                 "bind": CONFIG_MOUNT_DESTINATION,
                 "mode": "ro",
             }
+            for host_path in _data_central_host_files(config.config_path):
+                volumes[host_path] = {"bind": host_path, "mode": "ro"}
         labels = {
             **_config_labels(config),
             **_base_labels(config.data_volume, "container"),
@@ -4005,7 +4007,64 @@ def _container_environment(
             )
         if mysql_port is not None and mysql_port != _MYSQL_DEFAULT_PORT:
             environment.setdefault("LOCALCLOUD_MYSQL_PORT", str(mysql_port))
+    if config.config_path is not None:
+        for env_name in _data_central_token_envs(config.config_path):
+            if env_name not in environment and env_name in os.environ:
+                environment[env_name] = os.environ[env_name]
     return environment
+
+
+def _read_data_central_section(config_path: Any) -> dict[str, Any]:
+    try:
+        from pathlib import Path
+        import yaml
+
+        raw = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("data_central"), dict):
+            return raw["data_central"]
+    except Exception:
+        return {}
+    return {}
+
+
+def _data_central_token_envs(config_path: Any) -> list[str]:
+    dc = _read_data_central_section(config_path)
+    if not dc.get("enabled"):
+        return []
+    auth = dc.get("auth")
+    if isinstance(auth, dict):
+        token_env = auth.get("token_env")
+        if isinstance(token_env, str) and token_env.strip():
+            return [token_env.strip()]
+    return []
+
+
+def _data_central_host_files(config_path: Any) -> list[str]:
+    from pathlib import Path
+
+    dc = _read_data_central_section(config_path)
+    if not dc.get("enabled"):
+        return []
+    candidates: list[str] = []
+    auth = dc.get("auth")
+    if isinstance(auth, dict):
+        for key in ("client_cert_path", "client_key_path", "ca_cert_path"):
+            val = auth.get(key)
+            if isinstance(val, str) and val.strip():
+                candidates.append(val.strip())
+    verification = dc.get("verification")
+    if isinstance(verification, dict):
+        val = verification.get("public_key_path")
+        if isinstance(val, str) and val.strip():
+            candidates.append(val.strip())
+    existing: list[str] = []
+    for raw_path in candidates:
+        expanded = Path(raw_path).expanduser()
+        if expanded.is_absolute() and expanded.is_file():
+            resolved = str(expanded)
+            if resolved not in existing:
+                existing.append(resolved)
+    return existing
 
 
 def _mysql_port_pinned(config: LocalCloudConfig) -> bool:

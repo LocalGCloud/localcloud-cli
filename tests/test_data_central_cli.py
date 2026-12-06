@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from localcloud_cli.cli import _execute_data_command, _parser
+from localcloud_cli.config import LocalCloudConfig
+from localcloud_cli.docker_runtime import (
+    _container_environment,
+    _data_central_host_files,
+    _data_central_token_envs,
+)
+
+
+def test_data_cli_parser_accepts_all_subcommands() -> None:
+    parser = _parser()
+    assert parser.parse_args(["data", "status"]).data_subcommand == "status"
+    conn = parser.parse_args(
+        ["data", "connect", "http://127.0.0.1:8080", "--auth", "bearer_token", "--token-env", "LDC_TOKEN"]
+    )
+    assert conn.data_subcommand == "connect"
+    assert conn.endpoint == "http://127.0.0.1:8080"
+    assert conn.token_env == "LDC_TOKEN"
+
+    mnt = parser.parse_args(
+        ["data", "mount", "ldc_commerce.bigquery.analytics.orders_group", "--engine", "bigquery", "--dataset", "orders"]
+    )
+    assert mnt.data_subcommand == "mount"
+    assert mnt.engine == "bigquery"
+    assert mnt.dataset == "orders"
+
+    rst = parser.parse_args(["data", "reset", "orders", "--table", "line_items"])
+    assert rst.data_subcommand == "reset"
+    assert rst.table == "line_items"
+
+    cache_clear = parser.parse_args(["data", "cache", "clear"])
+    assert cache_clear.data_subcommand == "cache"
+    assert cache_clear.cache_action == "clear"
+
+
+def test_docker_runtime_forwards_data_central_token_and_certs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pub_key = tmp_path / "ldc-pub.pem"
+    pub_key.write_text("-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n", encoding="utf-8")
+    cfg_file = tmp_path / "localcloud.yaml"
+    cfg_file.write_text(
+        f"""version: 1
+data_central:
+  enabled: true
+  endpoint: http://127.0.0.1:8080
+  auth:
+    mode: bearer_token
+    token_env: LDC_DEV_TOKEN
+  verification:
+    public_key_path: {pub_key}
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("LDC_DEV_TOKEN", "dev-secret-123")
+    assert _data_central_token_envs(cfg_file) == ["LDC_DEV_TOKEN"]
+    assert _data_central_host_files(cfg_file) == [str(pub_key)]
+
+    from types import SimpleNamespace
+
+    cfg = SimpleNamespace(
+        config_path=cfg_file,
+        environment={},
+        services=None,
+        services_source="default",
+        data_volume="localcloud-data",
+        docker_socket_mode="auto",
+        mysql_port=None,
+    )
+    env = _container_environment(cfg, "localcloud")
+    assert env["LDC_DEV_TOKEN"] == "dev-secret-123"
+
+
+def test_execute_data_command_routes_to_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    mock_client = MagicMock()
+    mock_client.data_central_status.return_value = {"enabled": True, "datasets": []}
+    mock_client.data_central_reset.return_value = {"enabled": True, "datasets": []}
+    monkeypatch.setattr("localcloud_cli.java_client.JavaMcpClient", lambda **kwargs: mock_client)
+
+    parser = _parser()
+    args = parser.parse_args(["data", "reset", "orders_group", "--table", "orders"])
+    res = _execute_data_command(
+        args,
+        {"url": "http://127.0.0.1:5380"},
+        SimpleNamespace(project="local-gcp-project", user=None),
+    )
+    assert res["enabled"] is True
+    mock_client.data_central_reset.assert_called_once_with("orders_group", table="orders")

@@ -47,10 +47,10 @@ ALIAS_HELP = "lc is an alias for localcloud; both commands behave identically."
 AGENT_HELP = "Coding agents: run 'localcloud guide' before using LocalCloud."
 COMMAND_REQUIRED_NOTE = "Note: One of the <command> is required."
 _RUNTIME_COMMANDS = {
-    "start", "restart", "reset", "stop", "status", "logs", "console", "env", "mcp"
+    "start", "restart", "reset", "stop", "status", "logs", "console", "env", "mcp", "data"
 }
 _PROGRESS_COMMANDS = {
-    "doctor", "cleanup", "start", "restart", "reset", "stop", "status", "logs", "console", "env"
+    "doctor", "cleanup", "start", "restart", "reset", "stop", "status", "logs", "console", "env", "data"
 }
 _PLAIN_PULL_UPDATE_INTERVAL = 2.0
 # After a fix starts a Docker app (`open -a Docker` returns before the engine is up).
@@ -754,6 +754,8 @@ def _execute(args: argparse.Namespace, observer: _ExecutionObserver | None = Non
                 config.user,
                 output_format=args.format,
             )
+        if args.command == "data":
+            return _execute_data_command(args, target, config)
     raise HostError(
         "unknown_command",
         "Unsupported LocalCloud command",
@@ -1663,6 +1665,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_debug_option(install)
 
     _add_context(mcp)
+    _add_data_command_parser(commands)
     mcp.add_argument(
         "--connect-timeout",
         type=_positive_seconds,
@@ -1813,6 +1816,168 @@ def _services_argument(value: str) -> list[str] | str:
             "must be 'default' or a comma-separated list of service IDs"
         )
     return services
+
+
+def _add_data_command_parser(commands: Any) -> None:
+    data = commands.add_parser(
+        "data",
+        help="Manage Dev Data Central (LDC) remote dataset mounts, sync, reset, and cache",
+        description="Connect to Dev Data Central (LDC), browse remote datasets, mount/unmount at runtime, sync, reset overlays, and manage the local disk cache.",
+    )
+    data_sub = data.add_subparsers(dest="data_subcommand")
+
+    status_p = data_sub.add_parser("status", help="Show Data Central connection, mounted datasets, and cache stats")
+    _add_context(status_p)
+    _add_debug_option(status_p)
+
+    connect_p = data_sub.add_parser("connect", help="Connect to a Dev Data Central endpoint and persist settings")
+    connect_p.add_argument("endpoint", help="Dev Data Central base URL (e.g. http://127.0.0.1:8080)")
+    connect_p.add_argument("--auth", choices=("none", "bearer_token", "oidc", "mtls"), default="none")
+    connect_p.add_argument("--token-env", default="", help="Environment variable holding dev-zone auth token")
+    connect_p.add_argument("--public-key", default="", help="Optional Ed25519 public key PEM path")
+    connect_p.add_argument("--no-verify-signature", action="store_true", help="Disable manifest signature verification")
+    connect_p.add_argument("--no-verify-sha256", action="store_true", help="Disable chunk SHA-256 verification")
+    connect_p.add_argument("--no-persist", action="store_true", help="Apply for this session only without persisting")
+    _add_context(connect_p)
+    _add_debug_option(connect_p)
+
+    disconnect_p = data_sub.add_parser("disconnect", help="Disable Dev Data Central integration")
+    disconnect_p.add_argument("--no-persist", action="store_true", help="Apply for this session only")
+    _add_context(disconnect_p)
+    _add_debug_option(disconnect_p)
+
+    catalog_p = data_sub.add_parser("catalog", help="List available datasets in Dev Data Central")
+    catalog_p.add_argument("--engine", default="", help="Filter by engine (bigquery, spanner, postgres, ...)")
+    catalog_p.add_argument("--search", default="", help="Substring filter on dataset ID or domain")
+    _add_context(catalog_p)
+    _add_debug_option(catalog_p)
+
+    mount_p = data_sub.add_parser("mount", help="Mount a remote Data Central dataset locally at runtime")
+    mount_p.add_argument("dataset_id", help="Canonical Data Central dataset ID")
+    mount_p.add_argument("--engine", required=True, help="Target engine (bigquery, spanner, postgres)")
+    mount_p.add_argument("--dataset", default="", help="Local BigQuery dataset ID")
+    mount_p.add_argument("--instance", default="", help="Local Spanner or Cloud SQL instance ID")
+    mount_p.add_argument("--database", default="", help="Local Spanner or Cloud SQL database ID")
+    mount_p.add_argument("--version", default="latest", help="Dataset version alias or immutable digest")
+    mount_p.add_argument(
+        "--mutability",
+        choices=("read_write_ephemeral", "read_only"),
+        default="read_write_ephemeral",
+    )
+    mount_p.add_argument(
+        "--on-schema-drift",
+        choices=("pause_and_warn", "auto_apply_additive", "fail"),
+        default="pause_and_warn",
+    )
+    mount_p.add_argument("--no-persist", action="store_true", help="Mount for this session only")
+    _add_context(mount_p)
+    _add_debug_option(mount_p)
+
+    unmount_p = data_sub.add_parser("unmount", help="Unmount a Data Central dataset")
+    unmount_p.add_argument("dataset_id", help="Mounted dataset ID")
+    unmount_p.add_argument("--no-persist", action="store_true", help="Unmount for this session only")
+    _add_context(unmount_p)
+    _add_debug_option(unmount_p)
+
+    sync_p = data_sub.add_parser("sync", help="Refresh one or all mounted datasets from Data Central")
+    sync_p.add_argument("dataset_id", nargs="?", default=None, help="Optional dataset ID to sync")
+    _add_context(sync_p)
+    _add_debug_option(sync_p)
+
+    reset_p = data_sub.add_parser("reset", help="Discard local overlays and restore remote baseline from cache")
+    reset_p.add_argument("dataset_id", nargs="?", default=None, help="Optional dataset ID to reset")
+    reset_p.add_argument("--table", default=None, help="Optional table name for single-table overlay reset (BigQuery)")
+    _add_context(reset_p)
+    _add_debug_option(reset_p)
+
+    cache_p = data_sub.add_parser("cache", help="Inspect or clear the local Data Central disk cache")
+    cache_p.add_argument("cache_action", choices=("status", "clear"), nargs="?", default="status")
+    _add_context(cache_p)
+    _add_debug_option(cache_p)
+
+    _add_context(data)
+    _add_debug_option(data)
+
+
+def _execute_data_command(
+    args: argparse.Namespace, target: dict[str, Any], config: LocalCloudConfig
+) -> dict[str, Any]:
+    from .java_client import JavaMcpClient
+
+    client = JavaMcpClient(
+        url=str(target["url"]),
+        project=config.project,
+        user=config.user,
+    )
+    sub = getattr(args, "data_subcommand", None) or "status"
+    if sub == "status":
+        return client.data_central_status()
+    if sub == "connect":
+        return client.data_central_configure(
+            {
+                "enabled": True,
+                "endpoint": args.endpoint,
+                "auth": {
+                    "mode": args.auth,
+                    "token_env": args.token_env,
+                },
+                "verification": {
+                    "verify_manifest_signature": not args.no_verify_signature,
+                    "verify_chunk_sha256": not args.no_verify_sha256,
+                    "public_key_path": args.public_key,
+                },
+                "persist": not args.no_persist,
+            }
+        )
+    if sub == "disconnect":
+        return client.data_central_configure(
+            {"enabled": False, "persist": not args.no_persist}
+        )
+    if sub == "catalog":
+        res = client.data_central_catalog()
+        engine_f = (args.engine or "").strip().lower()
+        search_f = (args.search or "").strip().lower()
+        if (engine_f or search_f) and isinstance(res.get("datasets"), list):
+            filtered = []
+            for item in res["datasets"]:
+                if engine_f and str(item.get("engine", "")).lower() != engine_f:
+                    continue
+                if search_f and search_f not in str(item.get("dataset_id", "")).lower() and search_f not in str(item.get("domain", "")).lower():
+                    continue
+                filtered.append(item)
+            res = {**res, "datasets": filtered}
+        return res
+    if sub == "mount":
+        local_target: dict[str, Any] = {"project": config.project}
+        if args.dataset:
+            local_target["dataset"] = args.dataset
+        if args.instance:
+            local_target["instance"] = args.instance
+        if args.database:
+            local_target["database"] = args.database
+        return client.data_central_mount(
+            {
+                "dataset_id": args.dataset_id,
+                "engine": args.engine,
+                "version": args.version,
+                "mutability": args.mutability,
+                "on_schema_drift": args.on_schema_drift,
+                "local_target": local_target,
+                "persist": not args.no_persist,
+            }
+        )
+    if sub == "unmount":
+        return client.data_central_unmount(args.dataset_id, persist=not args.no_persist)
+    if sub == "sync":
+        return client.data_central_sync(args.dataset_id)
+    if sub == "reset":
+        return client.data_central_reset(args.dataset_id, table=args.table)
+    if sub == "cache":
+        if getattr(args, "cache_action", "status") == "clear":
+            return client.data_central_clear_cache()
+        st = client.data_central_status()
+        return {"enabled": st.get("enabled", False), "cache": st.get("cache")}
+    raise HostError("unknown_command", f"Unsupported data subcommand: {sub}")
 
 
 if __name__ == "__main__":

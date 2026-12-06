@@ -573,3 +573,83 @@ class JavaMcpClient:
                 {"tool": tool, "project": self.project},
             )
         return result
+
+    def _data_central_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        url = f"{self.url}{path}"
+        headers = self._headers()
+        headers["Accept"] = "application/json"
+        try:
+            response = self._http_request(
+                method,
+                url,
+                params=params,
+                json=json_body,
+                headers=headers,
+                timeout=self.timeout,
+            )
+            payload = response.json() if response.content else {}
+            if response.status_code >= 300:
+                msg = (
+                    payload.get("error")
+                    if isinstance(payload, dict) and payload.get("error")
+                    else response.text.strip() or f"HTTP {response.status_code}"
+                )
+                raise HostError(
+                    "data_central_api_error",
+                    f"Data Central request failed: {msg}",
+                    {"url": url, "method": method, "status": response.status_code},
+                )
+            return payload if isinstance(payload, dict) else {"result": payload}
+        except HostError:
+            raise
+        except Exception as error:
+            raise _transport_error(
+                "data_central_api_unavailable",
+                "LocalCloud Data Central API request failed",
+                error,
+                url=url,
+                method=method,
+            ) from error
+
+    def data_central_status(self) -> dict[str, Any]:
+        return self._data_central_request("GET", "/data/status")
+
+    def data_central_catalog(self) -> dict[str, Any]:
+        return self._data_central_request("GET", "/data/catalog")
+
+    def data_central_configure(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._data_central_request("PUT", "/data/config", json_body=body)
+
+    def data_central_mount(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._data_central_request("POST", "/data/mount", json_body=body)
+
+    def data_central_unmount(self, dataset_id: str, *, persist: bool = True) -> dict[str, Any]:
+        return self._data_central_request(
+            "DELETE",
+            f"/data/mount/{quote(dataset_id, safe='')}",
+            params={"persist": "true" if persist else "false"},
+        )
+
+    def data_central_sync(self, dataset_id: str | None = None) -> dict[str, Any]:
+        body = {"dataset_id": dataset_id} if dataset_id else {}
+        return self._data_central_request("POST", "/data/sync", json_body=body)
+
+    def data_central_reset(
+        self, dataset_id: str | None = None, *, table: str | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if dataset_id:
+            body["dataset_id"] = dataset_id
+        if table:
+            body["table"] = table
+        return self._data_central_request("POST", "/data/reset", json_body=body)
+
+    def data_central_clear_cache(self) -> dict[str, Any]:
+        return self._data_central_request("DELETE", "/data/cache")
