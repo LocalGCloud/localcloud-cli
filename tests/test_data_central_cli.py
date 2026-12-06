@@ -94,3 +94,49 @@ def test_execute_data_command_routes_to_gateway(monkeypatch: pytest.MonkeyPatch)
     )
     assert res["enabled"] is True
     mock_client.data_central_reset.assert_called_once_with("orders_group", table="orders")
+
+
+def test_doctor_inspects_data_central_token_and_cert_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from localcloud_cli.controller import _inspect_data_central_config
+
+    cfg_file = tmp_path / "localcloud.yaml"
+    cfg_file.write_text(
+        """version: 1
+data_central:
+  enabled: true
+  endpoint: http://127.0.0.1:8080
+  auth:
+    mode: bearer_token
+    token_env: MISSING_LDC_TOKEN
+  verification:
+    public_key_path: /nonexistent/ldc-pub.pem
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("MISSING_LDC_TOKEN", raising=False)
+    diag = _inspect_data_central_config(cfg_file)
+    assert diag is not None
+    assert diag["status"] == "warning"
+    assert any("MISSING_LDC_TOKEN" in w for w in diag["warnings"])
+    assert any("public_key_path" in w for w in diag["warnings"])
+
+    pub = tmp_path / "pub.pem"
+    pub.write_text("KEY", encoding="utf-8")
+    cfg_file.write_text(
+        f"""version: 1
+data_central:
+  enabled: true
+  endpoint: http://127.0.0.1:8080
+  auth:
+    mode: bearer_token
+    token_env: SET_LDC_TOKEN
+  verification:
+    public_key_path: {pub}
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SET_LDC_TOKEN", "tok-123")
+    ok_diag = _inspect_data_central_config(cfg_file)
+    assert ok_diag is not None
+    assert ok_diag["status"] == "ok"
+    assert ok_diag["warnings"] == []

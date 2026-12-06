@@ -1466,10 +1466,80 @@ class Controller:
                 f"Canonical LocalCloud ports are unavailable{in_use}; an alternative range "
                 f"{alt[0]}-{alt[-1]} will be used when starting."
             )
+        dc_diag = _inspect_data_central_config(
+            local_config.config_path if local_config is not None else None
+        )
+        if dc_diag is not None:
+            result["data_central"] = dc_diag
+            warnings.extend(dc_diag.get("warnings", ()))
         warning = " ".join(item for item in warnings if item).strip()
         if warning:
             result["warning"] = warning
         return result
+
+
+def _inspect_data_central_config(config_path: Path | None) -> dict[str, Any] | None:
+    import os
+
+    if config_path is None or not config_path.is_file():
+        return None
+    try:
+        import yaml
+
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("data_central"), dict):
+        return None
+    dc = raw["data_central"]
+    if not dc.get("enabled"):
+        return {"enabled": False, "status": "disabled", "warnings": []}
+
+    issues: list[str] = []
+    endpoint = str(dc.get("endpoint") or "").strip()
+    if not endpoint:
+        issues.append("data_central.enabled is true, but data_central.endpoint is empty.")
+
+    auth = dc.get("auth") if isinstance(dc.get("auth"), dict) else {}
+    auth_mode = str(auth.get("mode") or "none").strip().lower()
+    token_env = str(auth.get("token_env") or "").strip()
+    if auth_mode in ("bearer_token", "oidc"):
+        if not token_env:
+            issues.append(f"data_central.auth.mode={auth_mode} requires data_central.auth.token_env.")
+        elif not os.environ.get(token_env, "").strip():
+            issues.append(
+                f"Data Central auth env var {token_env} is not set in the current shell; export it before starting LocalCloud."
+            )
+
+    file_checks: list[tuple[str, str]] = []
+    if auth_mode == "mtls":
+        for key in ("client_cert_path", "client_key_path"):
+            val = str(auth.get(key) or "").strip()
+            if not val:
+                issues.append(f"data_central.auth.mode=mtls requires data_central.auth.{key}.")
+            else:
+                file_checks.append((f"auth.{key}", val))
+    ca_path = str(auth.get("ca_cert_path") or "").strip()
+    if ca_path:
+        file_checks.append(("auth.ca_cert_path", ca_path))
+
+    verification = dc.get("verification") if isinstance(dc.get("verification"), dict) else {}
+    pub_path = str(verification.get("public_key_path") or "").strip()
+    if pub_path:
+        file_checks.append(("verification.public_key_path", pub_path))
+
+    for field, raw_p in file_checks:
+        expanded = Path(raw_p).expanduser()
+        if not expanded.is_file():
+            issues.append(f"data_central.{field} file not found on host: {raw_p}")
+
+    return {
+        "enabled": True,
+        "endpoint": endpoint,
+        "auth_mode": auth_mode,
+        "status": "warning" if issues else "ok",
+        "warnings": issues,
+    }
 
     def _active_runtime_info(
         self,
