@@ -1822,8 +1822,8 @@ def _add_data_command_parser(commands: Any) -> None:
     data = commands.add_parser(
         "data",
         help="Manage the Local Data Cloud (LDC) connection, its catalog, copies, and cache",
-        description="Connect to Local Data Cloud (LDC): its BigQuery datasets appear read-only in the LDC project; "
-        "Spanner and PostgreSQL datasets are copied into a local project. Browse the catalog, copy, sync, reset copies, "
+        description="Connect to Local Data Cloud (LDC): its BigQuery datasets appear read-only in the LDC project, and any "
+        "dataset can be copied into a local project as writable data. Browse the catalog, copy, follow and update copies, "
         "and manage the local disk cache.",
     )
     data_sub = data.add_subparsers(dest="data_subcommand")
@@ -1855,38 +1855,50 @@ def _add_data_command_parser(commands: Any) -> None:
     _add_context(catalog_p)
     _add_debug_option(catalog_p)
 
-    mount_p = data_sub.add_parser(
-        "mount",
-        help="Copy a Data Central Spanner or PostgreSQL dataset into a local project",
-        description="Copy a Spanner or PostgreSQL dataset into a local project (default: data_central.copy_project) "
-        "as a writable database. BigQuery datasets need no copy: they are mounted read-only in the LDC project.",
-    )
-    mount_p.add_argument("dataset_id", help="Canonical Data Central dataset ID")
-    mount_p.add_argument("--engine", required=True, choices=("spanner", "postgres"), help="Dataset engine")
-    mount_p.add_argument("--project", default="", help="Local project to copy into (default: data_central.copy_project)")
-    mount_p.add_argument("--instance", default="", help="Local Spanner or Cloud SQL instance ID")
-    mount_p.add_argument("--database", default="", help="Local Spanner or Cloud SQL database ID")
-    mount_p.add_argument("--version", default="latest", help="Dataset version")
-    mount_p.add_argument("--no-persist", action="store_true", help="Do not list the copy again after a restart")
-    _add_context(mount_p)
-    _add_debug_option(mount_p)
-
-    unmount_p = data_sub.add_parser("unmount", help="Stop tracking a copy (the copied database stays)")
-    unmount_p.add_argument("dataset_id", help="Copied dataset ID")
-    unmount_p.add_argument("--no-persist", action="store_true", help="Unmount for this session only")
-    _add_context(unmount_p)
-    _add_debug_option(unmount_p)
-
-    sync_p = data_sub.add_parser("sync", help="Re-read the catalog and update the LDC project, or copy a copy again")
-    sync_p.add_argument("dataset_id", nargs="?", default=None, help="Optional copied dataset ID")
+    sync_p = data_sub.add_parser("sync", help="Re-read the catalog and bring the LDC project's BigQuery datasets up to date")
     _add_context(sync_p)
     _add_debug_option(sync_p)
 
-    reset_p = data_sub.add_parser("reset", help="Discard local changes to a copy by copying it again from the cache")
-    reset_p.add_argument("dataset_id", help="Copied dataset ID")
-    reset_p.add_argument("--table", default=None, help=argparse.SUPPRESS)
-    _add_context(reset_p)
-    _add_debug_option(reset_p)
+    copy_p = data_sub.add_parser(
+        "copy",
+        help="Copy a Data Central dataset into a local project as writable data",
+        description="Start a background copy of a dataset version into a new Spanner database, Cloud SQL (PostgreSQL) "
+        "database or BigQuery dataset in a local project (default: data_central.copy_project). Follow it with "
+        "'localcloud data copies'. The target must not exist; a failed or cancelled copy removes it.",
+    )
+    copy_p.add_argument("dataset_id", help="Canonical Data Central dataset ID")
+    copy_p.add_argument("--version", default="", help="Dataset version (default: the pinned or latest version)")
+    copy_p.add_argument("--project", default="", help="Local project to copy into (default: data_central.copy_project)")
+    copy_p.add_argument("--instance", default="", help="Spanner or Cloud SQL instance ID (default: ldc-instance or ldc-pg)")
+    copy_p.add_argument("--database", default="", help="Spanner or Cloud SQL database ID (default: the dataset's last segment)")
+    copy_p.add_argument("--dataset", default="", help="BigQuery dataset ID (default: the dataset's last segment)")
+    _add_context(copy_p)
+    _add_debug_option(copy_p)
+
+    copies_p = data_sub.add_parser(
+        "copies", help="List copies with their state, progress and whether an update is available, or show one"
+    )
+    copies_p.add_argument("copy_id", nargs="?", default=None, help="Optional copy ID (cp-...)")
+    _add_context(copies_p)
+    _add_debug_option(copies_p)
+
+    cancel_p = data_sub.add_parser(
+        "cancel", help="Cancel a queued or running copy, or forget a finished one (its data stays)"
+    )
+    cancel_p.add_argument("copy_id", help="Copy ID (cp-...)")
+    _add_context(cancel_p)
+    _add_debug_option(cancel_p)
+
+    update_p = data_sub.add_parser(
+        "update",
+        help="Copy the newer version of a copy's dataset: replace it, or copy alongside",
+        description="For a copy whose source has a newer version: 'replace' deletes the copy (local changes are lost) "
+        "and copies the new version under the same name; 'alongside' copies it next to the copy as <name>_<version>.",
+    )
+    update_p.add_argument("copy_id", help="Copy ID (cp-...)")
+    update_p.add_argument("--mode", required=True, choices=("replace", "alongside"), help="How to apply the update")
+    _add_context(update_p)
+    _add_debug_option(update_p)
 
     cache_p = data_sub.add_parser("cache", help="Inspect or clear the local Data Central disk cache")
     cache_p.add_argument("cache_action", choices=("status", "clear"), nargs="?", default="status")
@@ -1945,29 +1957,23 @@ def _execute_data_command(
                 filtered.append(item)
             res = {**res, "datasets": filtered}
         return res
-    if sub == "mount":
-        local_target: dict[str, Any] = {}
-        if args.project:
-            local_target["project"] = args.project
-        if args.instance:
-            local_target["instance"] = args.instance
-        if args.database:
-            local_target["database"] = args.database
-        return client.data_central_mount(
-            {
-                "dataset_id": args.dataset_id,
-                "engine": args.engine,
-                "version": args.version,
-                "local_target": local_target,
-                "persist": not args.no_persist,
-            }
-        )
-    if sub == "unmount":
-        return client.data_central_unmount(args.dataset_id, persist=not args.no_persist)
     if sub == "sync":
-        return client.data_central_sync(args.dataset_id)
-    if sub == "reset":
-        return client.data_central_reset(args.dataset_id, table=args.table)
+        return client.data_central_refresh()
+    if sub == "copy":
+        body: dict[str, Any] = {"dataset_id": args.dataset_id}
+        for key in ("version", "project", "instance", "database", "dataset"):
+            value = (getattr(args, key, "") or "").strip()
+            if value:
+                body[key] = value
+        return client.data_central_copy(body)
+    if sub == "copies":
+        if args.copy_id:
+            return client.data_central_copy_get(args.copy_id)
+        return client.data_central_copies()
+    if sub == "cancel":
+        return client.data_central_copy_cancel(args.copy_id)
+    if sub == "update":
+        return client.data_central_copy_update(args.copy_id, args.mode)
     if sub == "cache":
         if getattr(args, "cache_action", "status") == "clear":
             return client.data_central_clear_cache()

@@ -628,29 +628,26 @@ class JavaMcpClient:
     def data_central_configure(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._data_central_request("PUT", "/data/config", json_body=body)
 
-    def data_central_mount(self, body: dict[str, Any]) -> dict[str, Any]:
-        return self._data_central_request("POST", "/data/mount", json_body=body)
+    def data_central_refresh(self) -> dict[str, Any]:
+        """Re-read the catalog and bring the LDC project's BigQuery datasets up to date."""
+        return self._data_central_request("POST", "/data/sync", json_body={})
 
-    def data_central_unmount(self, dataset_id: str, *, persist: bool = True) -> dict[str, Any]:
+    def data_central_copies(self) -> dict[str, Any]:
+        return self._data_central_request("GET", "/data/copies")
+
+    def data_central_copy_get(self, copy_id: str) -> dict[str, Any]:
+        return self._data_central_request("GET", f"/data/copies/{quote(copy_id, safe='')}")
+
+    def data_central_copy(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._data_central_request("POST", "/data/copies", json_body=body)
+
+    def data_central_copy_cancel(self, copy_id: str) -> dict[str, Any]:
+        return self._data_central_request("DELETE", f"/data/copies/{quote(copy_id, safe='')}")
+
+    def data_central_copy_update(self, copy_id: str, mode: str) -> dict[str, Any]:
         return self._data_central_request(
-            "DELETE",
-            f"/data/mount/{quote(dataset_id, safe='')}",
-            params={"persist": "true" if persist else "false"},
+            "POST", f"/data/copies/{quote(copy_id, safe='')}/update", json_body={"mode": mode}
         )
-
-    def data_central_sync(self, dataset_id: str | None = None) -> dict[str, Any]:
-        body = {"dataset_id": dataset_id} if dataset_id else {}
-        return self._data_central_request("POST", "/data/sync", json_body=body)
-
-    def data_central_reset(
-        self, dataset_id: str | None = None, *, table: str | None = None
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {}
-        if dataset_id:
-            body["dataset_id"] = dataset_id
-        if table:
-            body["table"] = table
-        return self._data_central_request("POST", "/data/reset", json_body=body)
 
     def data_central_clear_cache(self) -> dict[str, Any]:
         return self._data_central_request("DELETE", "/data/cache")

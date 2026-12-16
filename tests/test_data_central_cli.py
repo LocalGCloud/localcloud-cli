@@ -24,19 +24,21 @@ def test_data_cli_parser_accepts_all_subcommands() -> None:
     assert conn.endpoint == "http://127.0.0.1:8080"
     assert conn.token_env == "LDC_TOKEN"
 
-    mnt = parser.parse_args(
-        ["data", "mount", "ldc_commerce.spanner.main.orders_group", "--engine", "spanner", "--database", "orders"]
-    )
-    assert mnt.data_subcommand == "mount"
-    assert mnt.engine == "spanner"
-    assert mnt.database == "orders"
-    # BigQuery datasets are mounted in the LDC project by the gateway; there is nothing to copy.
+    cp = parser.parse_args(["data", "copy", "ldc_commerce.spanner.main.orders_group", "--database", "orders"])
+    assert cp.data_subcommand == "copy"
+    assert cp.database == "orders"
+    assert parser.parse_args(["data", "copies"]).copy_id is None
+    assert parser.parse_args(["data", "copies", "cp-1"]).copy_id == "cp-1"
+    assert parser.parse_args(["data", "cancel", "cp-1"]).copy_id == "cp-1"
+    upd = parser.parse_args(["data", "update", "cp-1", "--mode", "alongside"])
+    assert (upd.data_subcommand, upd.copy_id, upd.mode) == ("update", "cp-1", "alongside")
     with pytest.raises(SystemExit):
-        parser.parse_args(["data", "mount", "ldc.bigquery.x.orders", "--engine", "bigquery"])
-
-    rst = parser.parse_args(["data", "reset", "orders", "--table", "line_items"])
-    assert rst.data_subcommand == "reset"
-    assert rst.table == "line_items"
+        parser.parse_args(["data", "update", "cp-1", "--mode", "merge"])
+    # The old copy path is gone: copies are jobs, and sync only refreshes the catalog.
+    for old in (["data", "mount", "x", "--engine", "spanner"], ["data", "reset", "x"], ["data", "unmount", "x"],
+                ["data", "sync", "x"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(old)
 
     cache_clear = parser.parse_args(["data", "cache", "clear"])
     assert cache_clear.data_subcommand == "cache"
@@ -85,18 +87,23 @@ def test_execute_data_command_routes_to_gateway(monkeypatch: pytest.MonkeyPatch)
 
     mock_client = MagicMock()
     mock_client.data_central_status.return_value = {"enabled": True, "datasets": []}
-    mock_client.data_central_reset.return_value = {"enabled": True, "datasets": []}
+    mock_client.data_central_refresh.return_value = {"enabled": True, "datasets": []}
+    mock_client.data_central_copy_update.return_value = {"id": "cp-2", "state": "queued"}
     monkeypatch.setattr("localcloud_cli.java_client.JavaMcpClient", lambda **kwargs: mock_client)
 
     parser = _parser()
-    args = parser.parse_args(["data", "reset", "orders_group", "--table", "orders"])
-    res = _execute_data_command(
-        args,
-        {"url": "http://127.0.0.1:5380"},
-        SimpleNamespace(project="local-gcp-project", user=None),
-    )
+    target = {"url": "http://127.0.0.1:5380"}
+    cfg = SimpleNamespace(project="local-gcp-project", user=None)
+    res = _execute_data_command(parser.parse_args(["data", "sync"]), target, cfg)
     assert res["enabled"] is True
-    mock_client.data_central_reset.assert_called_once_with("orders_group", table="orders")
+    mock_client.data_central_refresh.assert_called_once_with()
+    res = _execute_data_command(parser.parse_args(["data", "update", "cp-1", "--mode", "replace"]), target, cfg)
+    assert res["state"] == "queued"
+    mock_client.data_central_copy_update.assert_called_once_with("cp-1", "replace")
+    _execute_data_command(parser.parse_args(["data", "copies", "cp-1"]), target, cfg)
+    mock_client.data_central_copy_get.assert_called_once_with("cp-1")
+    _execute_data_command(parser.parse_args(["data", "cancel", "cp-1"]), target, cfg)
+    mock_client.data_central_copy_cancel.assert_called_once_with("cp-1")
 
 
 def test_doctor_inspects_data_central_token_and_cert_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -145,21 +152,22 @@ data_central:
     assert ok_diag["warnings"] == []
 
 
-def test_data_mount_sends_only_copy_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_data_copy_sends_only_given_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
     mock_client = MagicMock()
-    mock_client.data_central_mount.return_value = {"dataset": {}}
+    mock_client.data_central_copy.return_value = {"id": "cp-1"}
     monkeypatch.setattr("localcloud_cli.java_client.JavaMcpClient", lambda **kwargs: mock_client)
-    args = _parser().parse_args(["data", "mount", "ldc.spanner.main.orders", "--engine", "spanner", "--instance", "i1"])
-    _execute_data_command(args, {"url": "http://127.0.0.1:1"}, SimpleNamespace(project="local-gcp-project", user=None))
+    target = {"url": "http://127.0.0.1:1"}
+    cfg = SimpleNamespace(project="local-gcp-project", user=None)
+    args = _parser().parse_args(["data", "copy", "ldc.spanner.main.orders", "--instance", "i1"])
+    _execute_data_command(args, target, cfg)
     # No project: the gateway copies into data_central.copy_project.
-    mock_client.data_central_mount.assert_called_once_with(
-        {
-            "dataset_id": "ldc.spanner.main.orders",
-            "engine": "spanner",
-            "version": "latest",
-            "local_target": {"instance": "i1"},
-            "persist": True,
-        }
+    mock_client.data_central_copy.assert_called_once_with({"dataset_id": "ldc.spanner.main.orders", "instance": "i1"})
+
+    mock_client.reset_mock()
+    args = _parser().parse_args(["data", "copy", "ldc.bigquery.x.orders", "--dataset", "orders_local", "--version", "v2"])
+    _execute_data_command(args, target, cfg)
+    mock_client.data_central_copy.assert_called_once_with(
+        {"dataset_id": "ldc.bigquery.x.orders", "version": "v2", "dataset": "orders_local"}
     )
