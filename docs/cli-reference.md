@@ -19,6 +19,16 @@ Most commands accept these options. A command's `--help` lists exactly what it s
 | `--dry-run` | `start`, `restart`, `reset`, `stop`, `cleanup` | Print planned mutations without changing anything ([details](#lifecycle-dry-runs-and-debug-diagnostics)) |
 | `--debug` | all runtime commands | Diagnostics on stderr, including a copyable `docker run` command |
 
+A runtime that moves to another network name (`--network-name` or `host.network_name`) keeps its
+child containers (Dataproc clusters, Compute Engine instances, Cloud Run workloads, identity relays)
+and their volumes: after the old runtime container is removed, each child joins the new network
+under the aliases it had on the old one and leaves the old network, and the old managed network is
+removed once nothing is on it. The Cloud SQL MySQL companion is recreated as on every replacement;
+its data is on the data volume. A child that shares the old runtime container's network namespace
+cannot move: the command lists it with its volumes and asks before removing it, and without a
+terminal it fails with `child_removal_requires_confirmation` and changes nothing. A runtime whose
+data volume is removed (an ephemeral runtime) still removes its children with it.
+
 ## Commands
 
 ### `update`

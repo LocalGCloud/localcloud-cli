@@ -1468,6 +1468,177 @@ class DockerRuntime:
                 {"data_volume": config.data_volume, "failures": failures},
             )
 
+    def plan_child_relocation(
+        self, config: LocalCloudConfig, runtime: RuntimeRecord
+    ) -> tuple[list[Any], list[dict[str, Any]]]:
+        """The children a move to `config.network_name` keeps, and the ones it cannot.
+
+        Children keep their containers and volumes, so their state survives the
+        move: each joins the new runtime network under the aliases it had on
+        the old one. A child that shares the old runtime container's network
+        namespace (`container:<runtime>`) has no network of its own to move and
+        stops working once that container is gone; it is reported, with what
+        removing it loses, for the caller to confirm."""
+        failures: list[dict[str, Any]] = []
+        owned = self._owned_children(
+            runtime.data_volume, None, runtime, failures
+        )
+        if failures:
+            raise HostError(
+                "cleanup_failed",
+                "Managed child containers could not be listed",
+                {"data_volume": runtime.data_volume, "failures": failures},
+            )
+        runtime_refs = {
+            ref for ref in (runtime.container_id, runtime.name) if ref
+        }
+        movable: list[Any] = []
+        unmovable: list[dict[str, Any]] = []
+        for child, _expected in owned:
+            labels = _resource_labels(child)
+            if labels.get(_CHILD_SERVICE_LABEL) == _MYSQL_COMPANION_SERVICE:
+                continue  # Replaced on every replacement; its data is on the data volume.
+            mode = str(
+                (getattr(child, "attrs", {}).get("HostConfig") or {}).get("NetworkMode") or ""
+            )
+            shared = mode.partition(":")[2] if mode.startswith("container:") else ""
+            if shared and any(
+                shared == ref or (len(shared) >= 12 and str(ref).startswith(shared))
+                for ref in runtime_refs
+            ):
+                unmovable.append(_child_description(child, "shares the runtime container's network"))
+                continue
+            movable.append(child)
+        return movable, unmovable
+
+    def remove_unmovable_children(
+        self, runtime: RuntimeRecord, containers: Sequence[str]
+    ) -> None:
+        """Remove, with their anonymous volumes, the named children the user
+        agreed to lose (see `plan_child_relocation`)."""
+        failures: list[dict[str, Any]] = []
+        selected = set(containers)
+        for child, expected in self._owned_children(runtime.data_volume, None, runtime, failures):
+            if (_resource_name(child) or _resource_identity(child)) in selected:
+                _remove_verified(child, "child_container", expected, failures, force=True, v=True)
+        if failures:
+            raise HostError(
+                "cleanup_failed",
+                "Child containers that cannot move could not be removed",
+                {"data_volume": runtime.data_volume, "failures": failures},
+            )
+
+    def preview_child_relocation(
+        self, config: LocalCloudConfig, runtime: RuntimeRecord
+    ) -> tuple[str, ...]:
+        """The Docker commands `relocate_children` runs."""
+        movable, unmovable = self.plan_child_relocation(config, runtime)
+        old = runtime.network_name
+        commands: list[str] = []
+        if self._get_optional(self.client.networks, config.network_name, "network") is None:
+            commands.append(
+                shlex.join(
+                    ["docker", "network", "create", "--driver", "bridge", config.network_name]
+                )
+            )
+        for child in movable:
+            name = _resource_name(child) or _resource_identity(child)
+            networks = _container_networks(child)
+            if old in networks:
+                commands.append(shlex.join(["docker", "network", "connect", config.network_name, name]))
+                commands.append(shlex.join(["docker", "network", "disconnect", old, name]))
+            internal = f"{old}{INTERNAL_NETWORK_SUFFIX}"
+            if internal in networks:
+                commands.append(shlex.join(["docker", "network", "disconnect", internal, name]))
+        commands.extend(
+            shlex.join(["docker", "rm", "-f", "-v", item["container"]]) for item in unmovable
+        )
+        if old:
+            commands.append(shlex.join(["docker", "network", "rm", old]))
+        return tuple(commands)
+
+    def relocate_children(
+        self,
+        config: LocalCloudConfig,
+        runtime: RuntimeRecord,
+        *,
+        observer: Any | None = None,
+    ) -> list[str]:
+        """Move the old runtime's children to `config.network_name`, keeping them.
+
+        Runs after the old runtime container is removed and before the new one
+        is created, so the new server finds its children on its network. Each
+        child joins the new network with the aliases it had on the old one and
+        leaves the old runtime network and the old internal network (the
+        server joins Compute Engine instances to the new internal network when
+        it brings them back). The old managed network goes once nothing is on
+        it. Children that cannot move must have been removed first, after the
+        user confirmed (`remove_unmovable_children`); otherwise nothing moves.
+        Returns the names of the children moved."""
+        old = runtime.network_name
+        movable, unmovable = self.plan_child_relocation(config, runtime)
+        if unmovable:
+            raise HostError(
+                "child_removal_requires_confirmation",
+                "Moving this runtime to another Docker network would remove child "
+                "containers that cannot move: "
+                + ", ".join(item["container"] for item in unmovable),
+                {"data_volume": runtime.data_volume, "children": unmovable},
+            )
+        network, _created = self._network_for_create(config, _network_labels(config))
+        failures: list[dict[str, Any]] = []
+        moved: list[str] = []
+        internal = f"{old}{INTERNAL_NETWORK_SUFFIX}" if old else None
+        for child in movable:
+            name = _resource_name(child) or _resource_identity(child)
+            networks = _container_networks(child)
+            try:
+                if old in networks and config.network_name not in networks:
+                    aliases = [
+                        alias
+                        for alias in (networks[old].get("Aliases") or [])
+                        if alias and alias != _resource_identity(child)[:12]
+                    ]
+                    if observer is not None and hasattr(observer, "debug"):
+                        observer.debug(
+                            "Executing: "
+                            + shlex.join(["docker", "network", "connect", config.network_name, name])
+                        )
+                    network.connect(child, aliases=aliases or None)
+                for leave in (old, internal):
+                    if leave and leave in networks and leave != config.network_name:
+                        old_network = self._get_optional(self.client.networks, leave, "network")
+                        if old_network is not None:
+                            old_network.disconnect(child, force=True)
+                moved.append(name)
+            except Exception as error:
+                failures.append(
+                    {"resource": "child_container", "identity": name, "cause": str(error)}
+                )
+        if failures:
+            raise HostError(
+                "child_relocation_failed",
+                "Some LocalCloud child containers could not join the new Docker network; "
+                "they and their volumes were kept",
+                {"data_volume": runtime.data_volume, "network": config.network_name, "failures": failures},
+            )
+        if old and old != config.network_name:
+            if runtime.ownership.get("network") == "managed":
+                self._teardown_network_if_owned(
+                    replace(config, network_name=old),
+                    self._get_optional(self.client.networks, old, "network"),
+                    failures,
+                    ownership="managed",
+                )
+            self._teardown_internal_network(old, failures)
+        if failures:
+            raise HostError(
+                "cleanup_failed",
+                "The previous LocalCloud network could not be removed",
+                {"data_volume": runtime.data_volume, "failures": failures},
+            )
+        return moved
+
     def _teardown_network_if_owned(
         self,
         config: LocalCloudConfig,
@@ -4225,6 +4396,40 @@ def _data_central_token_envs(config_path: Any) -> list[str]:
         if isinstance(token_env, str) and token_env.strip():
             return [token_env.strip()]
     return []
+
+
+def _container_networks(container: Any) -> dict[str, dict[str, Any]]:
+    """The networks a container is attached to, with their endpoint settings."""
+    try:
+        if hasattr(container, "reload"):
+            container.reload()
+    except Exception:
+        pass
+    settings = (getattr(container, "attrs", {}) or {}).get("NetworkSettings") or {}
+    networks = settings.get("Networks") if isinstance(settings, Mapping) else None
+    if not isinstance(networks, Mapping):
+        return {}
+    return {
+        str(name): dict(value) if isinstance(value, Mapping) else {}
+        for name, value in networks.items()
+    }
+
+
+def _child_description(child: Any, reason: str) -> dict[str, Any]:
+    """What removing a child loses, for the user to confirm."""
+    labels = _resource_labels(child)
+    anonymous = [
+        str(mount.get("Name"))
+        for mount in (getattr(child, "attrs", {}) or {}).get("Mounts") or []
+        if isinstance(mount, Mapping) and mount.get("Type") == "volume" and mount.get("Name")
+    ]
+    return {
+        "container": _resource_name(child) or _resource_identity(child),
+        "service": labels.get(_CHILD_SERVICE_LABEL) or labels.get("localcloud.service"),
+        "state": _container_state(child),
+        "volumes": anonymous,
+        "reason": reason,
+    }
 
 
 def _mounted_config_path(runtime: RuntimeRecord) -> str | None:

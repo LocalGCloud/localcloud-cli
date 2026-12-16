@@ -129,6 +129,39 @@ class _ExecutionObserver:
             self.reporter.resume()
         return accepted
 
+    def confirm_child_removal(self, children: list[dict[str, Any]]) -> bool:
+        """Ask before removing child containers that cannot move to a new network."""
+        names = ", ".join(str(item.get("container")) for item in children)
+        if not self.can_prompt():
+            raise HostError(
+                "child_removal_requires_confirmation",
+                "Moving this runtime to another Docker network would remove child "
+                f"containers that cannot move, with their volumes: {names}. Rerun "
+                "interactively to confirm, or keep the previous network name",
+                {"children": children},
+            )
+        lines = [
+            "These LocalCloud child containers cannot move to the new Docker network "
+            "and would be removed with their volumes; their state is lost:",
+            *(
+                f"  {item.get('container')}"
+                + (f" ({item['service']})" if item.get("service") else "")
+                + (f", volumes: {', '.join(item['volumes'])}" if item.get("volumes") else "")
+                + f": {item.get('reason')}"
+                for item in children
+            ),
+            "Every other child container keeps its state and joins the new network.",
+        ]
+        answer = self.reporter.prompt(
+            lines,
+            "Remove them and continue? [y/N] ",
+            input_stream=self.input_stream,
+        )
+        accepted = answer.lower() in {"y", "yes"}
+        if accepted:
+            self.reporter.resume()
+        return accepted
+
     def debug(self, message: str) -> None:
         if self.debug_enabled:
             self.reporter.write_line(f"[debug] {message}")
@@ -655,6 +688,9 @@ def _execute(args: argparse.Namespace, observer: _ExecutionObserver | None = Non
                     if observer is not None
                     else None
                 ),
+                confirm_child_removal=(
+                    observer.confirm_child_removal if observer is not None else None
+                ),
             ), image_update)
         if args.command == "restart":
             pull = args.pull
@@ -677,6 +713,9 @@ def _execute(args: argparse.Namespace, observer: _ExecutionObserver | None = Non
                     else observer.confirm_port_mapping
                     if observer is not None
                     else None
+                ),
+                confirm_child_removal=(
+                    observer.confirm_child_removal if observer is not None else None
                 ),
             ), image_update)
         if args.command == "reset":

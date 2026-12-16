@@ -4154,3 +4154,80 @@ def test_start_refuses_to_attach_to_a_runtime_without_its_config(
         controller.start(config)
 
     assert caught.value.code == "config_mount_not_visible"
+
+
+class _RelocatingRuntime(FakeRuntime):
+    def __init__(self, unmovable: list[dict[str, Any]] | None = None) -> None:
+        super().__init__()
+        self.events: list[str] = []
+        self.unmovable = list(unmovable or [])
+
+    def plan_child_relocation(self, config: LocalCloudConfig, current: RuntimeRecord) -> Any:
+        return ["kept-child"], list(self.unmovable)
+
+    def preview_child_relocation(self, config: LocalCloudConfig, current: RuntimeRecord) -> tuple[str, ...]:
+        return (f"docker network connect {config.network_name} kept-child",)
+
+    def remove_unmovable_children(self, current: RuntimeRecord, containers: list[str]) -> None:
+        self.events.append("remove-unmovable:" + ",".join(containers))
+
+    def remove(self, config: LocalCloudConfig, current: RuntimeRecord, **kwargs: Any) -> None:
+        self.events.append(f"remove(network={kwargs.get('remove_network')})")
+        super().remove(config, current, **kwargs)
+
+    def relocate_children(self, config: LocalCloudConfig, current: RuntimeRecord, **_kwargs: Any) -> list[str]:
+        self.events.append(f"relocate:{current.network_name}->{config.network_name}")
+        return ["kept-child"]
+
+    def create(self, config: LocalCloudConfig, **kwargs: Any) -> RuntimeRecord:
+        self.events.append("create")
+        return super().create(config, **kwargs)
+
+
+def _network_move(tmp_path: Path, runtime: FakeRuntime) -> tuple[Controller, LocalCloudConfig]:
+    paths = _paths(tmp_path)
+    controller = Controller(runtime=cast(Any, runtime), paths=paths)
+    config = _config(tmp_path, paths=paths)
+    runtime.record = replace(_record(config), network_name="lc-old-network")
+    return controller, config
+
+
+def test_network_move_keeps_children_and_reconnects_them(tmp_path: Path) -> None:
+    runtime = _RelocatingRuntime()
+    controller, config = _network_move(tmp_path, runtime)
+
+    preview = controller.restart(config, dry_run=True)
+    controller.restart(config)
+
+    assert f"docker network connect {config.network_name} kept-child" in str(preview)
+    assert runtime.events == [
+        "remove(network=False)",
+        f"relocate:lc-old-network->{config.network_name}",
+        "create",
+    ]
+
+
+def test_network_move_asks_before_removing_a_child_that_cannot_move(tmp_path: Path) -> None:
+    lost = [{"container": "lc-sidecar", "service": "dataproc", "volumes": ["anon"], "reason": "shares"}]
+    runtime = _RelocatingRuntime(lost)
+    controller, config = _network_move(tmp_path, runtime)
+    asked: list[list[dict[str, Any]]] = []
+
+    with pytest.raises(HostError) as declined:
+        controller.restart(config, confirm_child_removal=lambda children: asked.append(children) or False)
+    assert declined.value.code == "child_removal_declined"
+    assert runtime.events == [] and asked == [lost]
+
+    with pytest.raises(HostError) as unattended:
+        controller.restart(config)
+    assert unattended.value.code == "child_removal_requires_confirmation"
+    assert "lc-sidecar" in unattended.value.message
+    assert runtime.events == []
+
+    controller.restart(config, confirm_child_removal=lambda _children: True)
+    assert runtime.events == [
+        "remove-unmovable:lc-sidecar",
+        "remove(network=False)",
+        f"relocate:lc-old-network->{config.network_name}",
+        "create",
+    ]

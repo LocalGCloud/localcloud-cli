@@ -156,21 +156,45 @@ class Controller:
             not preserve_network
             and current.ownership.get("network") == "managed"
         )
+        relocate = self._relocates_children(current, config, preserve_volume)
         commands = (
             *self.runtime.preview_remove_commands(
                 config,
                 current,
                 remove_volume=not preserve_volume,
-                remove_network=remove_network,
+                remove_network=remove_network and not relocate,
+            ),
+            *(
+                self.runtime.preview_child_relocation(config, current)
+                if relocate
+                else ()
             ),
             *self.runtime.preview_create_commands(
                 config,
                 run_plan,
                 volume_exists=preserve_volume,
-                network_exists=True if preserve_network else None,
+                network_exists=True if preserve_network or relocate else None,
             ),
         )
         return run_plan, commands
+
+    def _relocates_children(
+        self,
+        current: RuntimeRecord,
+        config: LocalCloudConfig,
+        preserve_volume: bool,
+    ) -> bool:
+        """Whether a replacement moves the runtime's children to a new network.
+
+        Only when the data volume stays: a removed volume takes its children
+        with it. A runtime whose network is not the CLI's keeps it as it is."""
+        return bool(
+            preserve_volume
+            and current.network_name
+            and current.network_name != config.network_name
+            and current.ownership.get("network") == "managed"
+            and callable(getattr(self.runtime, "relocate_children", None))
+        )
 
     def _preview_start(self, target: str) -> tuple[str, ...]:
         fn = getattr(self.runtime, "preview_start_commands", None)
@@ -204,6 +228,7 @@ class Controller:
         tail: float | None = 0.0,
         dry_run: bool = False,
         confirm_port_mapping: Callable[[DockerRunPlan], bool] | None = None,
+        confirm_child_removal: Callable[[list[dict[str, Any]]], bool] | None = None,
         allow_replace: bool = True,
     ) -> dict[str, Any] | str:
         if dry_run and pull:
@@ -362,6 +387,7 @@ class Controller:
                         observer=observer,
                         prepared_image=prepared_image,
                         run_plan=run_plan,
+                        confirm_child_removal=confirm_child_removal,
                     )
                     deadline = time.monotonic() + _START_READINESS_TIMEOUT
                 elif action in {"start", "wait"}:
@@ -448,6 +474,7 @@ class Controller:
         tail: float | None = 0.0,
         dry_run: bool = False,
         confirm_port_mapping: Callable[[DockerRunPlan], bool] | None = None,
+        confirm_child_removal: Callable[[list[dict[str, Any]]], bool] | None = None,
     ) -> dict[str, Any] | str:
         if dry_run and pull:
             raise HostError(
@@ -608,6 +635,7 @@ class Controller:
                         observer=observer,
                         prepared_image=prepared_image,
                         run_plan=run_plan,
+                        confirm_child_removal=confirm_child_removal,
                     )
                 else:
                     assert current is not None
@@ -1960,6 +1988,7 @@ class Controller:
         observer: Any | None = None,
         prepared_image: tuple[Any, bool] | None = None,
         run_plan: DockerRunPlan | None = None,
+        confirm_child_removal: Callable[[list[dict[str, Any]]], bool] | None = None,
     ) -> RuntimeRecord:
         _validate_replacement(current, config)
         # Never discard a volume that currently holds persistent data as a side
@@ -1986,6 +2015,13 @@ class Controller:
             not preserve_network
             and current.ownership.get("network") == "managed"
         )
+        # A runtime that moves to another network keeps its children and their
+        # volumes: they join the new network instead of being removed.
+        relocate = self._relocates_children(current, config, preserve_volume)
+        unmovable: list[dict[str, Any]] = []
+        if relocate:
+            _movable, unmovable = self.runtime.plan_child_relocation(config, current)
+            _confirm_child_removal(unmovable, confirm_child_removal, config)
         prepared_image = (
             prepared_image
             if prepared_image is not None
@@ -2008,13 +2044,19 @@ class Controller:
             and hasattr(observer, "starting")
         ):
             observer.starting(config)
+        if unmovable:
+            self.runtime.remove_unmovable_children(
+                current, [item["container"] for item in unmovable]
+            )
         self.runtime.remove(
             config,
             current,
             remove_volume=not preserve_volume,
-            remove_network=remove_network,
+            remove_network=remove_network and not relocate,
             observer=observer,
         )
+        if relocate:
+            self.runtime.relocate_children(config, current, observer=observer)
         if not preserve_volume:
             self._forget_volume_image(config.data_volume)
         # The graceful stop inside remove() can take up to its timeout, so the
@@ -2744,6 +2786,33 @@ def _debug_plan(
         run_plan = runtime.inspect_run_plan(config, plan.current)
     if run_plan is not None:
         observer.debug(run_plan.command())
+
+
+def _confirm_child_removal(
+    children: list[dict[str, Any]],
+    confirm: Callable[[list[dict[str, Any]]], bool] | None,
+    config: LocalCloudConfig,
+) -> None:
+    """Removing a child that cannot move to the new network needs the user's yes."""
+    if not children:
+        return
+    names = ", ".join(item["container"] for item in children)
+    details = {"data_volume": config.data_volume, "network": config.network_name, "children": children}
+    if confirm is None:
+        raise HostError(
+            "child_removal_requires_confirmation",
+            "Moving this runtime to Docker network "
+            f"{config.network_name!r} would remove child containers that cannot move, "
+            f"with their volumes: {names}. Run the command interactively to confirm, "
+            "or keep the previous network name",
+            details,
+        )
+    if not confirm(children):
+        raise HostError(
+            "child_removal_declined",
+            "The LocalCloud runtime change was cancelled before anything was removed",
+            details,
+        )
 
 
 def _confirm_alternative_port_mapping(

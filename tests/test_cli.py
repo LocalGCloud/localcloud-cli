@@ -52,6 +52,7 @@ class FakeController:
         observer: Any | None = None,
         dry_run: bool = False,
         confirm_port_mapping: Any | None = None,
+        confirm_child_removal: Any | None = None,
     ) -> dict[str, Any] | str:
         self.calls.append(("start", config))
         self.pull_calls.append(("start", pull))
@@ -81,6 +82,7 @@ class FakeController:
         observer: Any | None = None,
         dry_run: bool = False,
         confirm_port_mapping: Any | None = None,
+        confirm_child_removal: Any | None = None,
     ) -> dict[str, Any] | str:
         self.calls.append(("restart", config))
         self.pull_calls.append(("restart", pull))

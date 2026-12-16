@@ -4911,3 +4911,113 @@ def test_running_runtime_that_sees_a_directory_for_its_config_is_reported(
     assert "lc restart" in caught.value.message
     container.get_archive = lambda _path: ([b""], {"name": "localcloud.yaml", "mode": 0o644})
     runtime.require_visible_config_mount(config, created)
+
+
+def _attach_network_calls(network: Resource, calls: list[tuple[str, str, Any]]) -> None:
+    def connect(container: Resource, aliases: list[str] | None = None) -> None:
+        calls.append(("connect", network.name, (container.name, aliases)))
+        container.attrs["NetworkSettings"]["Networks"][network.name] = {"Aliases": aliases or []}
+
+    def disconnect(container: Resource, force: bool = False) -> None:
+        calls.append(("disconnect", network.name, container.name))
+        container.attrs["NetworkSettings"]["Networks"].pop(network.name, None)
+
+    network.connect = connect  # type: ignore[attr-defined]
+    network.disconnect = disconnect  # type: ignore[attr-defined]
+
+
+def _child(client: Client, name: str, data_volume: str, networks: dict[str, Any], **attrs: Any) -> Resource:
+    child = client.containers.add(
+        Resource(
+            name,
+            {
+                MANAGED_LABEL: "true",
+                VOLUME_NAME_LABEL: data_volume,
+                "localcloud.managed": "true",
+                "com.localcloud.service": attrs.pop("service", "dataproc"),
+            },
+            mounts=[{"Type": "volume", "Name": f"{name}-anon", "Destination": "/data"}],
+        )
+    )
+    child.attrs["NetworkSettings"]["Networks"] = networks
+    child.attrs["HostConfig"] = attrs.get("host_config", {"NetworkMode": next(iter(networks), "")})
+    return child
+
+
+def test_network_rename_keeps_children_and_moves_them_to_the_new_network(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    config = _config(tmp_path)
+    created = runtime.create(config)
+    old = created.network_name
+    internal = client.networks.add(Resource(f"{old}-internal", {
+        MANAGED_LABEL: "true",
+        "localcloud.service": "compute-network",
+        "localcloud.network": old,
+    }))
+    cluster = _child(client, "lc-cluster", config.data_volume, {old: {"Aliases": ["cluster-a", "id-lc-cluste"]}})
+    instance = _child(client, "lc-vm", config.data_volume, {internal.name: {}}, service="compute")
+    calls: list[tuple[str, str, Any]] = []
+    _attach_network_calls(client.networks.values[old], calls)
+    _attach_network_calls(internal, calls)
+    moved_config = replace(config, network_name="lc-moved")
+
+    runtime.remove(config, created, remove_volume=False, remove_network=False)
+    new_network = client.networks.values.get("lc-moved")
+    assert new_network is None
+    original_create = client.networks.create
+
+    def create(name: str | None = None, **kwargs: Any) -> Resource:
+        network = original_create(name, **kwargs)
+        _attach_network_calls(network, calls)
+        return network
+
+    client.networks.create = create  # type: ignore[method-assign]
+    moved = runtime.relocate_children(moved_config, created)
+
+    assert sorted(moved) == ["lc-cluster", "lc-vm"]
+    assert cluster.removed == [] and instance.removed == []
+    assert ("connect", "lc-moved", ("lc-cluster", ["cluster-a"])) in calls
+    assert ("disconnect", old, "lc-cluster") in calls
+    assert ("disconnect", internal.name, "lc-vm") in calls
+    # The instance joins the new internal network when the server brings it back.
+    assert not any(call[0] == "connect" and call[2][0] == "lc-vm" for call in calls)
+    assert old not in client.networks.values
+    assert internal.name not in client.networks.values
+    assert "lc-moved" in client.networks.values
+
+
+def test_child_sharing_the_runtime_namespace_needs_confirmation_before_a_network_move(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    config = _config(tmp_path)
+    created = runtime.create(config)
+    sidecar = _child(
+        client, "lc-sidecar", config.data_volume, {},
+        host_config={"NetworkMode": f"container:{created.container_id}"},
+    )
+    follower = _child(client, "lc-cluster", config.data_volume, {created.network_name: {}})
+    moved_config = replace(config, network_name="lc-moved")
+
+    movable, unmovable = runtime.plan_child_relocation(moved_config, created)
+
+    assert [child.name for child in movable] == ["lc-cluster"]
+    assert unmovable == [{
+        "container": "lc-sidecar",
+        "service": "dataproc",
+        "state": "running",
+        "volumes": ["lc-sidecar-anon"],
+        "reason": "shares the runtime container's network",
+    }]
+    with pytest.raises(HostError) as caught:
+        runtime.relocate_children(moved_config, created)
+    assert caught.value.code == "child_removal_requires_confirmation"
+    assert sidecar.removed == [] and follower.removed == []
+
+    runtime.remove_unmovable_children(created, ["lc-sidecar"])
+    assert sidecar.removed == [{"force": True, "v": True}]
+    assert follower.removed == []
