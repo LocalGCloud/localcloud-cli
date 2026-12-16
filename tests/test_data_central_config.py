@@ -19,6 +19,10 @@ context:
 data_central:
   enabled: true
   endpoint: https://data-central.dev.internal
+  project: local-data-cloud
+  copy_project: ldc-copies
+  spanner_copy_max_bytes: 1073741824
+  catalog_poll_seconds: 300
   auth:
     mode: bearer_token
     token_env: LDC_DEV_TOKEN
@@ -31,14 +35,8 @@ data_central:
     max_disk_bytes: 1073741824
   datasets:
     - id: ldc_analytics.bigquery.prod.orders
-      engine: bigquery
-      version: latest
-      sync_mode: snapshot
-      mutability: read_write_ephemeral
-      on_schema_drift: auto_apply_additive
-      local_target:
-        project: local-dev
-        dataset: prod_lite
+    - id: ldc_commerce.spanner.main.ledger
+      version: "2026-12-06"
 """,
         encoding="utf-8",
     )
@@ -58,4 +56,21 @@ data_central:
         encoding="utf-8",
     )
     with pytest.raises(HostError, match="Unknown data_central fields"):
+        load_config(cfg_file)
+
+
+def test_data_central_dataset_entries_take_only_id_and_version(tmp_path: Path) -> None:
+    cfg_file = tmp_path / "localcloud.yaml"
+    cfg_file.write_text(
+        """version: 1
+data_central:
+  datasets:
+    - id: ldc_analytics.bigquery.prod.orders
+      engine: bigquery
+      local_target:
+        project: local-dev
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(HostError, match=r"Unknown data_central.datasets\[0\] fields"):
         load_config(cfg_file)

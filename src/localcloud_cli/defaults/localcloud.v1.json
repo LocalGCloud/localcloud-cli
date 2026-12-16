@@ -32,6 +32,10 @@
   "data_central": {
     "enabled": false,
     "endpoint": "",
+    "project": "local-data-cloud",
+    "copy_project": "ldc-copies",
+    "spanner_copy_max_bytes": 1073741824,
+    "catalog_poll_seconds": 300,
     "auth": {
       "mode": "none",
       "token_env": "",

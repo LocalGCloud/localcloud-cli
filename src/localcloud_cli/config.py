@@ -73,6 +73,10 @@ MCP_FIELDS = {"write", "destructive", "allow_remote"}
 DATA_CENTRAL_FIELDS = {
     "enabled",
     "endpoint",
+    "project",
+    "copy_project",
+    "spanner_copy_max_bytes",
+    "catalog_poll_seconds",
     "auth",
     "verification",
     "cache",
@@ -92,23 +96,8 @@ DATA_CENTRAL_VERIFICATION_FIELDS = {
     "public_key_path",
 }
 DATA_CENTRAL_CACHE_FIELDS = {"dir", "max_disk_bytes"}
-DATA_CENTRAL_DATASET_FIELDS = {
-    "id",
-    "engine",
-    "version",
-    "sync_mode",
-    "local_target",
-    "mutability",
-    "on_schema_drift",
-}
-DATA_CENTRAL_TARGET_FIELDS = {
-    "project",
-    "dataset",
-    "instance",
-    "database",
-    "host",
-    "port",
-}
+# A datasets entry filters the catalog and may pin a version; where a dataset goes is decided by the gateway.
+DATA_CENTRAL_DATASET_FIELDS = {"id", "version"}
 HOST_CONFIG_FIELDS = {
     "data_volume",
     "backup_dir",
@@ -1184,22 +1173,6 @@ def _validate_config_document(
                             f"Unknown data_central.datasets[{idx}] fields",
                             fields=unknown_ds,
                         )
-                        target = item.get("local_target")
-                        if target is not None:
-                            if not isinstance(target, dict):
-                                _invalid_config(
-                                    f"data_central.datasets[{idx}].local_target must be an object",
-                                    value=target,
-                                )
-                            else:
-                                unknown_tgt = sorted(set(target) - DATA_CENTRAL_TARGET_FIELDS)
-                                _enforce_or_record(
-                                    skip_validation,
-                                    diagnostics,
-                                    bool(unknown_tgt),
-                                    f"Unknown data_central.datasets[{idx}].local_target fields",
-                                    fields=unknown_tgt,
-                                )
 
 
 def _reject_flat_config(raw: dict[object, object]) -> None:

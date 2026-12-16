@@ -621,8 +621,9 @@ class JavaMcpClient:
     def data_central_status(self) -> dict[str, Any]:
         return self._data_central_request("GET", "/data/status")
 
-    def data_central_catalog(self) -> dict[str, Any]:
-        return self._data_central_request("GET", "/data/catalog")
+    def data_central_catalog(self, service: str | None = None) -> dict[str, Any]:
+        params = {"service": service} if service else None
+        return self._data_central_request("GET", "/data/catalog", params=params)
 
     def data_central_configure(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._data_central_request("PUT", "/data/config", json_body=body)

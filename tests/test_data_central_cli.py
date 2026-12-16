@@ -25,11 +25,14 @@ def test_data_cli_parser_accepts_all_subcommands() -> None:
     assert conn.token_env == "LDC_TOKEN"
 
     mnt = parser.parse_args(
-        ["data", "mount", "ldc_commerce.bigquery.analytics.orders_group", "--engine", "bigquery", "--dataset", "orders"]
+        ["data", "mount", "ldc_commerce.spanner.main.orders_group", "--engine", "spanner", "--database", "orders"]
     )
     assert mnt.data_subcommand == "mount"
-    assert mnt.engine == "bigquery"
-    assert mnt.dataset == "orders"
+    assert mnt.engine == "spanner"
+    assert mnt.database == "orders"
+    # BigQuery datasets are mounted in the LDC project by the gateway; there is nothing to copy.
+    with pytest.raises(SystemExit):
+        parser.parse_args(["data", "mount", "ldc.bigquery.x.orders", "--engine", "bigquery"])
 
     rst = parser.parse_args(["data", "reset", "orders", "--table", "line_items"])
     assert rst.data_subcommand == "reset"
@@ -140,3 +143,23 @@ data_central:
     assert ok_diag is not None
     assert ok_diag["status"] == "ok"
     assert ok_diag["warnings"] == []
+
+
+def test_data_mount_sends_only_copy_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    mock_client = MagicMock()
+    mock_client.data_central_mount.return_value = {"dataset": {}}
+    monkeypatch.setattr("localcloud_cli.java_client.JavaMcpClient", lambda **kwargs: mock_client)
+    args = _parser().parse_args(["data", "mount", "ldc.spanner.main.orders", "--engine", "spanner", "--instance", "i1"])
+    _execute_data_command(args, {"url": "http://127.0.0.1:1"}, SimpleNamespace(project="local-gcp-project", user=None))
+    # No project: the gateway copies into data_central.copy_project.
+    mock_client.data_central_mount.assert_called_once_with(
+        {
+            "dataset_id": "ldc.spanner.main.orders",
+            "engine": "spanner",
+            "version": "latest",
+            "local_target": {"instance": "i1"},
+            "persist": True,
+        }
+    )
