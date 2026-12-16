@@ -23,7 +23,9 @@ A runtime that moves to another network name (`--network-name` or `host.network_
 child containers (Dataproc clusters, Compute Engine instances, Cloud Run workloads, identity relays)
 and their volumes: after the old runtime container is removed, each child joins the new network
 under the aliases it had on the old one and leaves the old network, and the old managed network is
-removed once nothing is on it. The Cloud SQL MySQL companion is recreated as on every replacement;
+removed once nothing is on it. Docker looks up the network a container was created on every time it
+starts that container, so a network a kept child was created on stays, empty, until that child is
+removed. The Cloud SQL MySQL companion is recreated as on every replacement;
 its data is on the data volume. A child that shares the old runtime container's network namespace
 cannot move: the command lists it with its volumes and asks before removing it, and without a
 terminal it fails with `child_removal_requires_confirmation` and changes nothing. A runtime whose

@@ -4944,9 +4944,11 @@ def _child(client: Client, name: str, data_volume: str, networks: dict[str, Any]
     return child
 
 
+@pytest.mark.parametrize("created_on_old_networks", [False, True])
 def test_network_rename_keeps_children_and_moves_them_to_the_new_network(
     tmp_path: Path,
     ready_runtime: tuple[DockerRuntime, Client],
+    created_on_old_networks: bool,
 ) -> None:
     runtime, client = ready_runtime
     config = _config(tmp_path)
@@ -4959,6 +4961,8 @@ def test_network_rename_keeps_children_and_moves_them_to_the_new_network(
     }))
     cluster = _child(client, "lc-cluster", config.data_volume, {old: {"Aliases": ["cluster-a", "id-lc-cluste"]}})
     instance = _child(client, "lc-vm", config.data_volume, {internal.name: {}}, service="compute")
+    if not created_on_old_networks:
+        cluster.attrs["HostConfig"] = instance.attrs["HostConfig"] = {"NetworkMode": "default"}
     calls: list[tuple[str, str, Any]] = []
     _attach_network_calls(client.networks.values[old], calls)
     _attach_network_calls(internal, calls)
@@ -4984,8 +4988,10 @@ def test_network_rename_keeps_children_and_moves_them_to_the_new_network(
     assert ("disconnect", internal.name, "lc-vm") in calls
     # The instance joins the new internal network when the server brings it back.
     assert not any(call[0] == "connect" and call[2][0] == "lc-vm" for call in calls)
-    assert old not in client.networks.values
-    assert internal.name not in client.networks.values
+    # Docker resolves the network a container was created on whenever it starts
+    # it: such a network stays, empty, for the kept child to start.
+    assert (old in client.networks.values) is created_on_old_networks
+    assert (internal.name in client.networks.values) is created_on_old_networks
     assert "lc-moved" in client.networks.values
 
 

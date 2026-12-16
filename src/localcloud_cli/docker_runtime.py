@@ -1553,7 +1553,11 @@ class DockerRuntime:
         commands.extend(
             shlex.join(["docker", "rm", "-f", "-v", item["container"]]) for item in unmovable
         )
-        if old:
+        referenced = {
+            str((getattr(child, "attrs", {}).get("HostConfig") or {}).get("NetworkMode") or "")
+            for child in movable
+        }
+        if old and old not in referenced:
             commands.append(shlex.join(["docker", "network", "rm", old]))
         return tuple(commands)
 
@@ -1623,14 +1627,23 @@ class DockerRuntime:
                 {"data_volume": runtime.data_volume, "network": config.network_name, "failures": failures},
             )
         if old and old != config.network_name:
-            if runtime.ownership.get("network") == "managed":
+            # Docker resolves a container's network mode, the network it was
+            # created on, every time it starts it, and that cannot be changed.
+            # A network a kept child was created on stays, empty, so that the
+            # child still starts (on the new network only).
+            referenced = {
+                str((getattr(child, "attrs", {}).get("HostConfig") or {}).get("NetworkMode") or "")
+                for child in movable
+            }
+            if runtime.ownership.get("network") == "managed" and old not in referenced:
                 self._teardown_network_if_owned(
                     replace(config, network_name=old),
                     self._get_optional(self.client.networks, old, "network"),
                     failures,
                     ownership="managed",
                 )
-            self._teardown_internal_network(old, failures)
+            if f"{old}{INTERNAL_NETWORK_SUFFIX}" not in referenced:
+                self._teardown_internal_network(old, failures)
         if failures:
             raise HostError(
                 "cleanup_failed",
