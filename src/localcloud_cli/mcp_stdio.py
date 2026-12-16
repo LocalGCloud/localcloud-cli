@@ -354,6 +354,11 @@ class McpAdapter:
         self.target = target
         self.mcp_url = f"{url}/mcp"
         self.java = JavaMcpClient(url, project=self.config.project, user=self.config.user)
+        # A runtime with the control token on refuses /mcp without it: read it
+        # before the first request. It stays in memory and is never printed.
+        prime = getattr(self.java, "prime_control_token", None)
+        if callable(prime):
+            prime()
 
     def _use_project(self, config: LocalCloudConfig) -> None:
         """Create `config.project` if needed and send requests to it."""

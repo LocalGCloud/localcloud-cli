@@ -179,6 +179,9 @@ The bridge learns the repository from its working directory, or from the client'
 - Requests run concurrently: a long query does not hold up pings, cancellations or other calls, and a cancelled request gets no response. Tool calls, resource reads and prompts may run up to 10 minutes.
 - When the runtime refuses a connection (stopped, restarted, or moved to other ports), the bridge connects again, starting the runtime unless `--no-start`, and resends the request once. A request the runtime had already received is never resent; it returns an error instead.
 
+### Control Token
+A runtime started with the control token on (`server.control_token.enabled: true`, `LOCALCLOUD_CONTROL_TOKEN_ENABLED=true`, a token value, or remote access configured) refuses its control plane, `/mcp` included, without the `X-LocalCloud-Control-Token` header. Before its first request to `/mcp`, the bridge reads the token of the runtime it bridges to (the runtime of `--data-volume`) from the runtime's data volume (`/var/lib/localcloud/control-token`) and sends it with every request. When the runtime refuses a token (the file was replaced or the volume is new), the bridge reads it again and resends that request once; a second refusal reaches the client as the runtime's error, with its reason (`CONTROL_TOKEN_REQUIRED` or `CONTROL_TOKEN_INVALID`). The token is kept in memory only: the bridge never prints or logs it, and `lc mcp install` writes the data volume to the client configuration, never the token. With the token off (the default) the bridge works as before. Other `lc` commands that call the runtime's control plane (`env`, `reset`, `data` and project creation) read the token the same way when the runtime refuses a request without it.
+
 ---
 
 ## 3. One-Command Setup: `lc mcp install`

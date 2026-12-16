@@ -4732,3 +4732,60 @@ def test_keeping_the_data_volume_keeps_the_compute_disk_volume(
     runtime.remove(config, created, remove_volume=False, remove_network=True)
 
     assert disks.removed == []
+
+
+def _tar_of(name: str, data: bytes) -> bytes:
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def test_resolved_runtime_registers_how_to_read_its_control_token(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import localcloud_cli.java_client as java_client_module
+
+    monkeypatch.setattr(java_client_module, "_CONTROL_TOKENS", {})
+    runtime, client = ready_runtime
+    created = runtime.create(_config(tmp_path))
+    container = client.containers.get(created.container_id)
+    archives: list[str] = []
+
+    def get_archive(path: str) -> tuple[list[bytes], dict[str, Any]]:
+        archives.append(path)
+        return [_tar_of("control-token", b"secret-token-value_-1\n")], {"name": "control-token"}
+
+    container.get_archive = get_archive
+
+    token = java_client_module.control_token_for(created.url)
+    assert token is not None
+    assert archives == []  # Nothing is read until a request needs it.
+    assert token.value() == "secret-token-value_-1"
+    assert archives == ["/var/lib/localcloud/control-token"]
+    # Resolving the same runtime again keeps the value already read.
+    runtime.resolve(_config(tmp_path))
+    assert java_client_module.control_token_for(created.url) is token
+
+
+def test_unreadable_control_token_file_reads_as_none(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    created = runtime.create(_config(tmp_path))
+    container = client.containers.get(created.container_id)
+
+    def missing(_path: str) -> Any:
+        raise NotFound("control-token")
+
+    container.get_archive = missing
+
+    assert runtime.read_control_token(created.container_id) is None

@@ -739,3 +739,133 @@ def test_scenario_apply_timeout_must_be_positive(value: str) -> None:
             {java_client_module.SCENARIO_APPLY_TIMEOUT_ENV: value}
         )
     assert caught.value.code == "invalid_scenario_apply_timeout"
+
+
+# --- Control token -----------------------------------------------------------
+
+_TOKEN = "tok_" + "A1b2C3d4" * 6
+
+
+class _GuardedGateway:
+    """A gateway whose control token guard is on: /mcp needs `valid`."""
+
+    def __init__(self, valid: str):
+        self.valid = valid
+        self.calls: list[dict[str, Any]] = []
+
+    def post(self, url: str, **kwargs: Any) -> FakeResponse:
+        self.calls.append({"url": url, **kwargs})
+        sent = (kwargs.get("headers") or {}).get("X-LocalCloud-Control-Token")
+        if sent == self.valid:
+            return FakeResponse({"jsonrpc": "2.0", "id": 1, "result": {"tools": []}})
+        reason = "CONTROL_TOKEN_INVALID" if sent else "CONTROL_TOKEN_REQUIRED"
+        return FakeResponse(
+            {"error": {"code": 401, "status": "UNAUTHENTICATED", "reason": reason,
+                       "message": f"refused: {reason}"}},
+            status_code=401,
+        )
+
+
+@pytest.fixture
+def _no_registered_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(java_client_module, "_CONTROL_TOKENS", {})
+
+
+@pytest.mark.usefixtures("_no_registered_tokens")
+def test_known_control_token_is_sent_after_it_is_primed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _GuardedGateway(_TOKEN)
+    monkeypatch.setattr(java_client_module.httpx, "post", gateway.post)
+    reads: list[int] = []
+    java_client_module.register_control_token(
+        "http://127.0.0.1:49080", "team-data", lambda: reads.append(1) or _TOKEN + "\n"
+    )
+    client = JavaMcpClient("http://127.0.0.1:49080", PROJECT, USER)
+
+    client.prime_control_token()
+    result = client.rpc("tools/list")
+
+    assert result == {"tools": []}
+    assert len(gateway.calls) == 1
+    assert gateway.calls[0]["headers"]["X-LocalCloud-Control-Token"] == _TOKEN
+    assert reads == [1]
+
+
+@pytest.mark.usefixtures("_no_registered_tokens")
+def test_control_token_refusal_reads_the_token_again_and_retries_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _GuardedGateway(_TOKEN)
+    monkeypatch.setattr(java_client_module.httpx, "post", gateway.post)
+    values = iter(["stale-token-value", _TOKEN])
+    token = java_client_module.register_control_token(
+        "http://127.0.0.1:49080", "team-data", lambda: next(values)
+    )
+    token.value()  # The file is replaced after this read.
+    client = JavaMcpClient("http://127.0.0.1:49080", PROJECT, USER)
+
+    assert client.forward({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) == {
+        "jsonrpc": "2.0", "id": 1, "result": {"tools": []}
+    }
+    assert [call["headers"].get("X-LocalCloud-Control-Token") for call in gateway.calls] == [
+        "stale-token-value", _TOKEN,
+    ]
+
+
+@pytest.mark.usefixtures("_no_registered_tokens")
+def test_second_control_token_refusal_reports_the_reason_without_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _GuardedGateway("the-runtime-holds-another-token")
+    monkeypatch.setattr(java_client_module.httpx, "post", gateway.post)
+    java_client_module.register_control_token(
+        "http://127.0.0.1:49080", "team-data", lambda: _TOKEN
+    )
+    client = JavaMcpClient("http://127.0.0.1:49080", PROJECT, USER)
+
+    with pytest.raises(HostError) as caught:
+        client.forward({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+
+    assert caught.value.code == "control_token_invalid"
+    assert caught.value.details["reason"] == "CONTROL_TOKEN_INVALID"
+    # One retry after a fresh read, never a loop.
+    assert len(gateway.calls) == 2
+    assert _TOKEN not in str(caught.value.to_dict())
+    assert _TOKEN not in caught.value.message
+    assert "redacted" in repr(java_client_module.control_token_for("http://127.0.0.1:49080"))
+
+
+@pytest.mark.usefixtures("_no_registered_tokens")
+def test_unknown_runtime_token_reports_the_refusal_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway = _GuardedGateway(_TOKEN)
+    monkeypatch.setattr(java_client_module.httpx, "post", gateway.post)
+
+    with pytest.raises(HostError) as caught:
+        JavaMcpClient("http://127.0.0.1:49080", PROJECT, USER).rpc("tools/list")
+
+    assert caught.value.code == "control_token_required"
+    assert "X-LocalCloud-Control-Token" not in gateway.calls[0]["headers"]
+
+
+@pytest.mark.usefixtures("_no_registered_tokens")
+def test_unreadable_token_sends_no_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def post(url: str, **kwargs: Any) -> FakeResponse:
+        calls.append(kwargs)
+        return FakeResponse({"result": {}})
+
+    monkeypatch.setattr(java_client_module.httpx, "post", post)
+
+    def unreadable() -> str:
+        raise OSError("no such file")
+
+    java_client_module.register_control_token("http://127.0.0.1:49080", "team-data", unreadable)
+    client = JavaMcpClient("http://127.0.0.1:49080", PROJECT, USER)
+    client.prime_control_token()
+    client.rpc("tools/list")
+
+    assert "X-LocalCloud-Control-Token" not in calls[0]["headers"]

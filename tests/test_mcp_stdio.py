@@ -1670,3 +1670,96 @@ def test_list_emits_list_changed_if_connection_finishes_right_as_wait_expires(
         "result": {"tools": [mcp_module._STATUS_TOOL_DEFINITION]},
     }
     assert [m["method"] for m in adapter.drain_outbox()] == list(mcp_module._LIST_CHANGED)
+
+
+def test_bridge_sends_the_runtime_control_token_to_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With the control token on, /mcp answers 401 without it; the bridge reads
+    the runtime's token before its first request and never prints it."""
+    import localcloud_cli.java_client as java_client_module
+
+    token = "bridge-token-" + "Zx9" * 12
+    reads: list[str] = []
+    calls: list[dict[str, Any]] = []
+
+    class _Response:
+        def __init__(self, status_code: int, payload: dict[str, Any]):
+            self.status_code = status_code
+            self.payload = payload
+            self.content = b"{}"
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return self.payload
+
+    def post(url: str, **kwargs: Any) -> _Response:
+        calls.append(kwargs)
+        if (kwargs.get("headers") or {}).get("X-LocalCloud-Control-Token") != token:
+            return _Response(
+                401,
+                {"error": {"code": 401, "reason": "CONTROL_TOKEN_REQUIRED", "message": "token required"}},
+            )
+        message = kwargs["json"]
+        return _Response(200, {"jsonrpc": "2.0", "id": message["id"], "result": {"tools": []}})
+
+    monkeypatch.setattr(java_client_module, "_CONTROL_TOKENS", {})
+    monkeypatch.setattr(java_client_module.httpx, "post", post)
+    monkeypatch.setattr(mcp_module, "JavaMcpClient", java_client_module.JavaMcpClient)
+    java_client_module.register_control_token(
+        "http://127.0.0.1:49080", DATA_VOLUME, lambda: reads.append("read") or token
+    )
+
+    adapter = McpAdapter(CONFIG, controller=RunningController(), auto_start=False)
+    assert reads == ["read"] and calls == []
+    response = adapter.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/list"})
+
+    assert response is not None and response["result"]["tools"] == []
+    assert len(calls) == 1
+    captured = capsys.readouterr()
+    assert token not in captured.out + captured.err
+
+
+def test_bridge_reports_a_refused_control_token_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import localcloud_cli.java_client as java_client_module
+
+    token = "old-token-" + "Qw7" * 12
+    calls: list[dict[str, Any]] = []
+
+    class _Refused:
+        status_code = 401
+        content = b"{}"
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {"error": {"code": 401, "reason": "CONTROL_TOKEN_INVALID", "message": "token invalid"}}
+
+    def post(url: str, **kwargs: Any) -> _Refused:
+        calls.append(kwargs)
+        return _Refused()
+
+    monkeypatch.setattr(java_client_module, "_CONTROL_TOKENS", {})
+    monkeypatch.setattr(java_client_module.httpx, "post", post)
+    monkeypatch.setattr(mcp_module, "JavaMcpClient", java_client_module.JavaMcpClient)
+    java_client_module.register_control_token(
+        "http://127.0.0.1:49080", DATA_VOLUME, lambda: token
+    )
+
+    adapter = McpAdapter(CONFIG, controller=RunningController(), auto_start=False)
+    response = adapter.handle(
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "x", "arguments": {}}}
+    )
+
+    assert response is not None
+    assert response["error"]["data"]["code"] == "control_token_invalid"
+    assert len(calls) == 2
+    captured = capsys.readouterr()
+    assert token not in str(response) + captured.out + captured.err

@@ -85,6 +85,115 @@ def scenario_apply_timeout(environ: Mapping[str, str] | None = None) -> float:
     return value
 
 
+CONTROL_TOKEN_HEADER = "X-LocalCloud-Control-Token"
+_CONTROL_TOKEN_REASON_PREFIX = "CONTROL_TOKEN_"
+
+
+class ControlToken:
+    """The control token of one runtime, read from its data volume on demand.
+
+    A runtime started with the control token on refuses control-plane requests
+    (`/mcp`, `/projects`, `/env` and others) without it. The value is read with
+    `reader` and kept in memory only: it is never printed, logged or written.
+    `reader` returns None when the token cannot be read; requests then go
+    without the header, which a runtime with the token off ignores anyway."""
+
+    def __init__(self, reader: Callable[[], str | None]):
+        self._reader = reader
+        self._lock = threading.Lock()
+        self._value: str | None = None
+        self._read = False
+
+    def __repr__(self) -> str:  # Never show the value.
+        return "ControlToken(<redacted>)"
+
+    def current(self) -> str | None:
+        """The value read so far, without reading."""
+        with self._lock:
+            return self._value
+
+    def value(self) -> str | None:
+        """The value, read once if it has not been read yet."""
+        with self._lock:
+            if not self._read:
+                self._load()
+            return self._value
+
+    def refresh(self) -> str | None:
+        """Read the value again: the file may have been replaced, or the volume is new."""
+        with self._lock:
+            self._load()
+            return self._value
+
+    def _load(self) -> None:
+        try:
+            value = self._reader()
+        except Exception:
+            value = None
+        self._value = value.strip() if isinstance(value, str) and value.strip() else None
+        self._read = True
+
+
+# The control tokens of the runtimes this process resolved, by gateway URL.
+_CONTROL_TOKENS: dict[str, ControlToken] = {}
+_CONTROL_TOKENS_LOCK = threading.Lock()
+
+
+def register_control_token(
+    url: str, key: str, reader: Callable[[], str | None]
+) -> ControlToken:
+    """Remember how to read the control token of the runtime serving `url`.
+
+    `key` names the runtime (its data volume): registering the same runtime
+    again keeps the value already read, another runtime on the URL replaces it."""
+    normalized = url.rstrip("/")
+    with _CONTROL_TOKENS_LOCK:
+        existing = _CONTROL_TOKENS.get(normalized)
+        if existing is not None and getattr(existing, "_key", None) == key:
+            return existing
+        token = ControlToken(reader)
+        token._key = key  # type: ignore[attr-defined]
+        _CONTROL_TOKENS[normalized] = token
+        return token
+
+
+def control_token_for(url: str) -> ControlToken | None:
+    with _CONTROL_TOKENS_LOCK:
+        return _CONTROL_TOKENS.get(url.rstrip("/"))
+
+
+def _control_token_refusal(response: Any) -> str | None:
+    """The reason of a 401 the control token guard answered, else None."""
+    if getattr(response, "status_code", None) != 401:
+        return None
+    try:
+        body = response.json()
+    except Exception:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    reason = error.get("reason") if isinstance(error, dict) else None
+    if isinstance(reason, str) and reason.startswith(_CONTROL_TOKEN_REASON_PREFIX):
+        return reason
+    return None
+
+
+def _control_token_error(response: Any, reason: str, *, url: str, method: str) -> HostError:
+    """The runtime's refusal, with its reason and message and never the token."""
+    message = None
+    try:
+        error = response.json().get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            message = error["message"]
+    except Exception:
+        pass
+    return HostError(
+        reason.lower(),
+        message
+        or "LocalCloud refused the request: this runtime requires its control token",
+        {"url": url, "method": method, "status_code": 401, "reason": reason},
+    )
+
+
 _ORIGINAL_HTTPX_GET = httpx.get
 _ORIGINAL_HTTPX_POST = httpx.post
 _ORIGINAL_HTTPX_REQUEST = httpx.request
@@ -125,7 +234,48 @@ class JavaMcpClient:
         self.timeout = timeout
         self._ids = itertools.count(1)
 
+    def prime_control_token(self) -> None:
+        """Read the runtime's control token now, before the first request."""
+        token = control_token_for(self.url)
+        if token is not None:
+            token.value()
+
     def _http_request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        """Send one request; with the control token when this runtime's is known.
+
+        A refusal by the control token guard means the request did nothing, so
+        the token is read again and the request sent once more. A second
+        refusal is raised with its reason."""
+        token = control_token_for(self.url)
+        sent = self._send_with_token(method, url, token, token.current() if token else None, kwargs)
+        reason = _control_token_refusal(sent)
+        if reason is None:
+            return sent
+        if token is not None:
+            value = token.refresh()
+            if value is not None:
+                sent = self._send_with_token(method, url, token, value, kwargs)
+                reason = _control_token_refusal(sent)
+                if reason is None:
+                    return sent
+        raise _control_token_error(sent, reason, url=url, method=method)
+
+    def _send_with_token(
+        self,
+        method: str,
+        url: str,
+        token: ControlToken | None,
+        value: str | None,
+        kwargs: dict[str, Any],
+    ) -> httpx.Response:
+        request_kwargs = dict(kwargs)
+        if value is not None:
+            headers = dict(request_kwargs.get("headers") or {})
+            headers[CONTROL_TOKEN_HEADER] = value
+            request_kwargs["headers"] = headers
+        return self._send(method, url, **request_kwargs)
+
+    def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         if method == "POST" and httpx.post is not _ORIGINAL_HTTPX_POST:
             return httpx.post(url, **kwargs)
         if method == "GET" and httpx.get is not _ORIGINAL_HTTPX_GET:
@@ -200,6 +350,8 @@ class JavaMcpClient:
                 timeout=self.timeout if timeout is None else timeout,
             )
             response.raise_for_status()
+        except HostError:
+            raise
         except Exception as error:
             raise _transport_error(
                 "java_mcp_unavailable",
@@ -373,6 +525,8 @@ class JavaMcpClient:
             response = self._http_request(method, url, **request_args)
             response.raise_for_status()
             return response.json()
+        except HostError:
+            raise
         except Exception as error:
             raise _transport_error(
                 "java_project_api_unavailable",
@@ -419,6 +573,8 @@ class JavaMcpClient:
             )
             response.raise_for_status()
             return response.json() if output_format == "json" else response.text
+        except HostError:
+            raise
         except Exception as error:
             raise _transport_error(
                 "java_env_api_unavailable",
@@ -448,6 +604,8 @@ class JavaMcpClient:
             request_args["json"] = payload
         try:
             response = self._http_request(method, url, **request_args)
+        except HostError:
+            raise
         except Exception as error:
             raise _transport_error(
                 "java_identity_api_unavailable",
@@ -533,6 +691,8 @@ class JavaMcpClient:
             )
             response.raise_for_status()
             report = response.json()
+        except HostError:
+            raise
         except Exception as error:
             raise _transport_error(
                 "java_reset_api_unavailable",

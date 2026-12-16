@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -10,6 +11,7 @@ import socket
 import shlex
 import stat
 import sys
+import tarfile
 import time
 import warnings
 from dataclasses import dataclass, field, replace
@@ -24,7 +26,7 @@ from .config import LocalCloudConfig, runtime_settings, validate_data_volume
 from .constants import DEFAULTS_CONFIG_LABEL, DEFAULT_DATA_VOLUME, DEFAULT_TLS_PORT
 from . import __version__
 from .errors import HostError
-from .java_client import get_shared_http_client
+from .java_client import get_shared_http_client, register_control_token
 from .redaction import LOG_TAIL_LINES, redact_secrets, redacted_log_tail
 
 _ORIGINAL_HTTPX_GET = httpx.get
@@ -60,6 +62,9 @@ CONFIG_SCHEMA_CAPABILITY = "1"
 DATA_MOUNT_DESTINATION = "/var/lib/localcloud"
 LEGACY_SEED_MOUNT_DESTINATION = "/etc/localcloud/cli-seed.yaml"
 CONFIG_MOUNT_DESTINATION = "/etc/localcloud/localcloud.yaml"
+# The runtime keeps its control token here, in the data volume (one line).
+CONTROL_TOKEN_PATH = "/var/lib/localcloud/control-token"
+_CONTROL_TOKEN_MAX_BYTES = 4096
 GATEWAY_PORT = "5380"
 _BASE_TCP_PORTS = tuple(range(5380, 5406))
 _DEDICATED_TLS_PORTS = (5392, 5393, 5394)
@@ -535,6 +540,13 @@ class DockerRuntime:
             else _MYSQL_DEFAULT_PORT
         )
         tls_gateway = endpoint_map.get(str(tls_port))
+        if gateway:
+            container_id = _resource_identity(container)
+            register_control_token(
+                f"http://127.0.0.1:{gateway}",
+                data_volume,
+                lambda: self._runtime_control_token(config, container_id),
+            )
         state = _container_state(container)
         health = _container_health(container)
         drift = (
@@ -2590,6 +2602,46 @@ class DockerRuntime:
                 "logs": logs,
             },
         )
+
+    def _runtime_control_token(
+        self, config: LocalCloudConfig, container_id: str
+    ) -> str | None:
+        """The control token of the data volume's runtime, or None.
+
+        The container resolved last is read first; when it is gone (the
+        runtime was recreated), the data volume's current runtime is."""
+        value = self.read_control_token(container_id)
+        if value is not None:
+            return value
+        try:
+            current = self.resolve(config)
+        except HostError:
+            return None
+        if current is None or not current.container_id or current.container_id == container_id:
+            return None
+        return self.read_control_token(current.container_id)
+
+    def read_control_token(self, container_id: str) -> str | None:
+        """Read the runtime's control token file from its data volume.
+
+        The value is returned to the caller only: it is never logged, and a
+        failure says nothing about it."""
+        try:
+            container = self.client.containers.get(container_id)
+            chunks, _stat = container.get_archive(CONTROL_TOKEN_PATH)
+            data = b"".join(chunks)
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                member = next((item for item in archive.getmembers() if item.isfile()), None)
+                if member is None or member.size > _CONTROL_TOKEN_MAX_BYTES:
+                    return None
+                extracted = archive.extractfile(member)
+                raw = extracted.read(_CONTROL_TOKEN_MAX_BYTES) if extracted else b""
+        except Exception:
+            return None
+        value = raw.decode("utf-8", errors="replace").strip()
+        if not value or not re.fullmatch(r"[A-Za-z0-9_\-=.~+/]+", value):
+            return None
+        return value
 
     def _list_containers(self, data_volume: str) -> list[Any]:
         try:
