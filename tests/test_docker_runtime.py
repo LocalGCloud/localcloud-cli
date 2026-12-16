@@ -333,6 +333,14 @@ def _paths(tmp_path: Path) -> HostPaths:
     return HostPaths(home, home / "locks")
 
 
+_LOOPBACK_ONLY = {5390, 5391, 5394}
+
+
+def _ip(port: int, local_only: bool = False) -> str:
+    """The host address the CLI publishes a runtime port on."""
+    return "127.0.0.1" if local_only or port in _LOOPBACK_ONLY else ""
+
+
 def _config(tmp_path: Path, **kwargs: Any):
     return load_config(directory=tmp_path, paths=_paths(tmp_path), **kwargs)
 
@@ -981,15 +989,19 @@ def test_port_bind_address_reaches_probes_sdk_and_command(
         {"HostIp": host_ip, "HostPort": "80"},
     ]
     assert all(
-        binding["HostIp"] == host_ip
-        for bindings in host_config["PortBindings"].values()
+        binding["HostIp"] == _ip(int(spec.partition("/")[0]), local_only)
+        for spec, bindings in host_config["PortBindings"].items()
         for binding in bindings
     )
     assert probes and all(address == host_ip for _, _, address in probes)
     assert (53, socket.SOCK_DGRAM, host_ip) in probes
     prefix = "127.0.0.1:" if local_only else ""
-    if canonical_free:
-        assert f"-p {prefix}5380-5405:5380-5405/tcp" in plan.command()
+    if canonical_free and local_only:
+        assert "-p 127.0.0.1:5380-5405:5380-5405/tcp" in plan.command()
+    elif canonical_free:
+        assert "-p 5380-5389:5380-5389/tcp" in plan.command()
+        assert "-p 127.0.0.1:5390-5391:5390-5391/tcp" in plan.command()
+        assert "-p 127.0.0.1:5394:5394/tcp" in plan.command()
     else:
         # Off the canonical ports only the ports enabled services use are published.
         fallback = runtime_module._fallback_tcp_ports(config)
@@ -1004,6 +1016,55 @@ def test_port_bind_address_reaches_probes_sdk_and_command(
         assert dict(plan.ports) == runtime_module._canonical_port_bindings(config)
 
 
+@pytest.mark.parametrize("port_range", [None, "6000-6099"])
+@pytest.mark.parametrize("canonical_free", [True, False])
+def test_valkey_and_postgres_ports_are_published_on_loopback_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    port_range: str | None,
+    canonical_free: bool,
+) -> None:
+    runtime = DockerRuntime(client=Client())
+    config = _write_config(tmp_path, "tls:\n  enabled: true\n")
+    if port_range is not None:
+        config = replace(config, port_range=(6000, 6099))
+    monkeypatch.setattr(
+        runtime_module,
+        "_port_is_free",
+        lambda port, *_args, **_kwargs: canonical_free or port != 5380,
+    )
+
+    ports = runtime.plan_run(config, object()).ports
+
+    for port in (5390, 5391, 5394):
+        if f"{port}/tcp" in ports:
+            assert {host_ip for host_ip, _ in ports[f"{port}/tcp"]} == {"127.0.0.1"}
+    assert {host_ip for host_ip, _ in ports["5394/tcp"]} == {"127.0.0.1"}
+    assert ports["5380/tcp"][0][0] == ""
+
+
+def test_runtime_with_valkey_on_every_interface_is_recreated_on_loopback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A runtime an older CLI published 5390, 5391 and 5394 on every interface
+    is not in the canonical layout, so a restart recreates it on loopback."""
+    runtime = DockerRuntime(client=Client())
+    config = _config(tmp_path)
+    monkeypatch.setattr(runtime_module, "_port_is_free", lambda *_args, **_kwargs: True)
+    older = {f"{port}/tcp": (("0.0.0.0", port),) for port in range(5380, 5406)}
+
+    assert not runtime.has_canonical_ports(
+        config, SimpleNamespace(published_ports=older, mysql_port=5406)
+    )
+    replacement = runtime.plan_run(config, object()).ports
+    assert runtime.has_canonical_ports(
+        config, SimpleNamespace(published_ports=dict(replacement), mysql_port=5406)
+    )
+    assert replacement["5390/tcp"] == (("127.0.0.1", 5390),)
+    assert replacement["5391/tcp"] == (("127.0.0.1", 5391),)
+
+
 @pytest.mark.parametrize("local_only", [False, True])
 @pytest.mark.parametrize("addresses", [("",), ("0.0.0.0",), ("0.0.0.0", "::"), ("127.0.0.1",)])
 def test_canonical_ports_match_selected_host_address(
@@ -1015,9 +1076,18 @@ def test_canonical_ports_match_selected_host_address(
         f"{port}/tcp": tuple((address, port) for address in addresses)
         for port in range(5380, 5406)
     }
+    # A runtime that publishes Valkey and PostgreSQL on every interface (an
+    # older CLI's layout) no longer has the canonical layout.
     assert runtime.has_canonical_ports(config, SimpleNamespace(published_ports=published, mysql_port=5406)) is (
-        (addresses == ("127.0.0.1",)) == local_only
+        addresses == ("127.0.0.1",) and local_only
     )
+    loopback_backends = {
+        **published,
+        **{f"{port}/tcp": (("127.0.0.1", port),) for port in _LOOPBACK_ONLY},
+    }
+    assert runtime.has_canonical_ports(
+        config, SimpleNamespace(published_ports=loopback_backends, mysql_port=5406)
+    ) is ((addresses == ("127.0.0.1",)) == local_only)
 
 
 def test_inspected_ipv6_binding_formats_a_copyable_publish_argument() -> None:
@@ -1108,14 +1178,14 @@ def test_occupied_canonical_port_selects_exact_alternative_complete_set(
 
     assert len(fallback) < len(range(5380, 5406))
     assert bindings == {
-        f"{container_port}/tcp": (("", 5508 + offset),)
+        f"{container_port}/tcp": ((_ip(container_port), 5508 + offset),)
         for offset, container_port in enumerate(fallback)
     }
 
     plan = runtime.plan_run(config, object())
     assert plan.alternative_port_mappings() == (
         *(
-            ("", 5508 + offset, container_port, "tcp")
+            (_ip(container_port), 5508 + offset, container_port, "tcp")
             for offset, container_port in enumerate(fallback)
         ),
         ("", 5508 + len(fallback), 5406, "tcp"),
@@ -1139,7 +1209,9 @@ def test_alternative_port_selection_skips_incomplete_blocks(
     fallback = runtime_module._fallback_tcp_ports(config)
 
     assert bindings["5380/tcp"] == (("", 5511),)
-    assert bindings[f"{fallback[-1]}/tcp"] == (("", 5511 + len(fallback) - 1),)
+    assert bindings[f"{fallback[-1]}/tcp"] == (
+        (_ip(fallback[-1]), 5511 + len(fallback) - 1),
+    )
     assert "5405/tcp" not in bindings
     assert "5406/tcp" not in bindings
 
@@ -1173,7 +1245,9 @@ def test_alternative_port_selection_spills_to_next_ordered_range(
     fallback = runtime_module._fallback_tcp_ports(config)
 
     assert bindings["5380/tcp"] == (("", expected_start),)
-    assert bindings["5390/tcp"] == (("", expected_start + fallback.index(5390)),)
+    assert bindings["5390/tcp"] == (
+        ("127.0.0.1", expected_start + fallback.index(5390)),
+    )
     assert "5406/tcp" not in bindings
 
 
@@ -1223,7 +1297,9 @@ def test_tls_alternative_mapping_uses_one_complete_allowlisted_block(
     assert "5406/tcp" not in bindings
     assert "5407/tcp" not in bindings
     assert bindings["5380/tcp"] == (("", 5508),)
-    assert bindings[f"{fallback[-1]}/tcp"] == (("", 5508 + len(fallback) - 1),)
+    assert bindings[f"{fallback[-1]}/tcp"] == (
+        (_ip(fallback[-1]), 5508 + len(fallback) - 1),
+    )
 
 
 def test_alternative_mapping_displays_every_binding_when_one_is_numerically_canonical(
@@ -1266,7 +1342,7 @@ def test_tls_bindings_use_configured_gateway_and_dedicated_ports(
     assert "5410/udp" not in bindings
     assert bindings["25443/tcp"] == (("", 25443),)
     for port in (5392, 5393, 5394):
-        assert bindings[f"{port}/tcp"] == (("", port),)
+        assert bindings[f"{port}/tcp"] == ((_ip(port), port),)
 
 
 def test_transparent_network_adds_aliases_without_replacing_standard_bindings(
@@ -1499,7 +1575,7 @@ def test_configured_port_range_is_used_even_when_canonical_ports_are_free(
     fallback = runtime_module._fallback_tcp_ports(config)
 
     assert dict(plan.ports) == {
-        f"{port}/tcp": (("", 6000 + offset),) for offset, port in enumerate(fallback)
+        f"{port}/tcp": ((_ip(port), 6000 + offset),) for offset, port in enumerate(fallback)
     }
     assert plan.mysql_ports == (5406, 6000 + len(fallback))
     record = SimpleNamespace(published_ports=dict(plan.ports), mysql_port=plan.mysql_ports[1])
@@ -3814,7 +3890,8 @@ def test_run_plan_is_shared_by_preview_and_sdk_execution(
         "image": plan.image,
         **plan.run_kwargs(),
     }
-    assert "-p 5380-5405:5380-5405/tcp" in plan.command()
+    assert "-p 5380-5389:5380-5389/tcp" in plan.command()
+    assert "-p 127.0.0.1:5390-5391:5390-5391/tcp" in plan.command()
 
 
 def test_resolve_falls_back_to_configured_ports_for_stopped_container(
@@ -4006,7 +4083,9 @@ def test_inspected_run_plan_is_copyable_and_collapses_port_ranges(
     assert "--network localcloud" in command
     assert "-m 4g" in command
     assert "-v localcloud-data:/var/lib/localcloud" in command
-    assert "-p 0.0.0.0:5380-5405:5380-5405/tcp" in command
+    assert "-p 0.0.0.0:5380-5389:5380-5389/tcp" in command
+    assert "-p 127.0.0.1:5390-5391:5390-5391/tcp" in command
+    assert "-p 127.0.0.1:5394:5394/tcp" in command
     assert "-e LOCALCLOUD_DATA_VOLUME=localcloud-data" in command
     assert "-e LOCALCLOUD_DOCKER_ACCESS=auto" in command
     assert " -l " not in command

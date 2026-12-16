@@ -75,7 +75,14 @@ lc start --memory 8g --image myrepo/localcloud:dev --services gcs,pubsub,firesto
   keeps the console setting it was started with: `--ui` or `--no-ui` that asks for the other one
   fails with `console_mode_unmanaged`. Available on `start` and `restart`.
 - Docker ports omit the host IP by default (`-p 5380:5380`), using Docker's default
-  bind address, normally all host interfaces. `--local-only` binds every published
+  bind address, normally all host interfaces. The exceptions are Memorystore's Valkey
+  ports `5390` (plaintext) and `5394` (TLS) and Cloud SQL PostgreSQL's `5391`, which are
+  always published on `127.0.0.1` only (also when they move to alternative host ports):
+  Valkey accepts any client without a credential, and PostgreSQL's seeded logins are the
+  same on every install. Containers on the runtime's Docker network still reach them at
+  the LocalCloud container's address. A runtime an older CLI published on every interface
+  moves to loopback the next time this CLI recreates its container (`restart`, an image
+  upgrade or a configuration change). `--local-only` binds every published
   port to `127.0.0.1` (`-p 127.0.0.1:5380:5380`), including TLS ports,
   alternative host ports, and transparent-network aliases. SDK endpoints still use localhost.
   LocalCloud publishes its Cloud SQL MySQL companion on the same interfaces. Older

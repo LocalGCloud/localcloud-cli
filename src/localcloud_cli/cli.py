@@ -1400,7 +1400,11 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--local-only",
             action="store_true",
-            help="Publish Docker ports on 127.0.0.1 only (default: all host interfaces)",
+            help=(
+                "Publish Docker ports on 127.0.0.1 only (default: all host interfaces, "
+                "except the Valkey and PostgreSQL ports 5390, 5391 and 5394, which "
+                "are always on 127.0.0.1)"
+            ),
         )
         command.add_argument(
             "--port-range",

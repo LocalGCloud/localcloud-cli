@@ -195,6 +195,9 @@ Services      alloydb, bigquery, bigtable, cloudbilling, cloudfunctions, cloudia
 
 `start` checks the registry for a newer image by default (`--no-pull` to skip), publishes the canonical
 ports on all host interfaces, waits for service readiness, and tails logs for five seconds.
+Memorystore (Valkey, `5390` and `5394`) and Cloud SQL PostgreSQL (`5391`) are always published on
+`127.0.0.1` only: Valkey accepts clients without a credential, and the seeded PostgreSQL logins are
+the same on every install.
 A service that reports a permanent failure doesn't fail the start. The command succeeds and warns
 that the service is not available, giving the runtime's reason.
 Use `lc start --local-only` to bind published ports to `127.0.0.1` instead.

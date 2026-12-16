@@ -64,6 +64,11 @@ GATEWAY_PORT = "5380"
 _BASE_TCP_PORTS = tuple(range(5380, 5406))
 _DEDICATED_TLS_PORTS = (5392, 5393, 5394)
 _DNS_PORT = 5410
+# Backend ports with no LocalCloud authentication in front of them: Memorystore
+# (Valkey) plaintext and TLS accept any client, and Cloud SQL PostgreSQL's
+# seeded logins are the same on every install. They are published on loopback
+# only, also when the other ports are published on every interface.
+_LOOPBACK_ONLY_PORTS = frozenset({5390, 5391, 5394})
 _TRANSPARENT_HOST_PORTS = frozenset({53, 80, 443})
 _IMAGE_PORT_CAPABILITIES = frozenset(
     {
@@ -3188,7 +3193,9 @@ class DockerRuntime:
             else config.mysql_port
         )
         bindings: RequestedPorts = {
-            f"{container_port}/tcp": ((host_ip, host_port),)
+            f"{container_port}/tcp": (
+                (_binding_host_ip(config, container_port), host_port),
+            )
             for container_port, host_port in zip(published, host_ports)
         }
         if not config.transparent_network:
@@ -4786,10 +4793,17 @@ def _configured_port_ranges(config: LocalCloudConfig) -> tuple[range, ...]:
     return (range(start, end + 1),)
 
 
+def _binding_host_ip(config: LocalCloudConfig, container_port: int) -> str:
+    """The host address a runtime port is published on ("" is every interface)."""
+    if config.local_only or container_port in _LOOPBACK_ONLY_PORTS:
+        return "127.0.0.1"
+    return ""
+
+
 def _canonical_port_bindings(config: LocalCloudConfig) -> PublishedPorts:
     host_ip = "127.0.0.1" if config.local_only else ""
     bindings: PublishedPorts = {
-        f"{port}/tcp": ((host_ip, port),)
+        f"{port}/tcp": ((_binding_host_ip(config, port), port),)
         for port in _ordinary_tcp_ports(config)
     }
     if not config.transparent_network:
