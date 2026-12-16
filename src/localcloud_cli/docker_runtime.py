@@ -65,6 +65,11 @@ CONFIG_MOUNT_DESTINATION = "/etc/localcloud/localcloud.yaml"
 # The runtime keeps its control token here, in the data volume (one line).
 CONTROL_TOKEN_PATH = "/var/lib/localcloud/control-token"
 _CONTROL_TOKEN_MAX_BYTES = 4096
+# Labels a short-lived container that checks what Docker sees of the host
+# files the runtime mounts; it is never started and is removed at once.
+MOUNT_PROBE_LABEL = "com.localcloud.mount-probe"
+# Host files larger than this are compared by size only.
+_MOUNT_PROBE_COMPARE_BYTES = 1 << 20
 GATEWAY_PORT = "5380"
 _BASE_TCP_PORTS = tuple(range(5380, 5406))
 _DEDICATED_TLS_PORTS = (5392, 5393, 5394)
@@ -367,6 +372,8 @@ class DockerRuntime:
         # One log cursor per container, shared by the readiness wait and the
         # log tail that follows it, so neither repeats nor skips lines.
         self._log_cursors: dict[str, LogCursor] = {}
+        # Host file mounts Docker was seen to deliver intact, by image and content.
+        self._verified_mounts: set[tuple[Any, ...]] = set()
         if client is not None:
             self.client = client
             return
@@ -1040,6 +1047,7 @@ class DockerRuntime:
         network_labels = _network_labels(config)
         volume_labels = _base_labels(config.data_volume, "volume")
         self._require_runtime_ownership_capability(config, image)
+        self.verify_config_mounts(config, image)
 
         container = network = volume = None
         network_created = volume_created = run_attempted = False
@@ -1170,6 +1178,7 @@ class DockerRuntime:
         container, current = self._mutation_target(config, runtime)
         started = current.state != "running"
         if started:
+            self._verify_runtime_config_mounts(config, current)
             if observer is not None and hasattr(observer, "debug"):
                 target_name = _resource_name(container) or current.container_id
                 observer.debug(
@@ -1254,6 +1263,7 @@ class DockerRuntime:
     ) -> RuntimeRecord:
         deadline = _resolve_readiness_deadline(readiness_deadline)
         container, current = self._mutation_target(config, runtime)
+        self._verify_runtime_config_mounts(config, current)
         if observer is not None and hasattr(observer, "debug"):
             target_name = _resource_name(container) or current.container_id
             observer.debug(
@@ -2602,6 +2612,125 @@ class DockerRuntime:
                 "logs": logs,
             },
         )
+
+    def verify_config_mounts(
+        self,
+        config: LocalCloudConfig,
+        image: Any,
+        *,
+        config_path: Any | None = None,
+    ) -> None:
+        """Fail when Docker cannot see the host files the runtime mounts.
+
+        Docker Desktop, colima and other VM-based engines share only some host
+        directories with the VM. A bind mount of a file outside them reaches
+        the runtime as an empty directory, and the runtime then runs with its
+        default settings instead of the user's file. A container that is never
+        started mounts each file read-only, Docker reports what it sees there,
+        and the container is removed again."""
+        path = config.config_path if config_path is None else config_path
+        if path is None:
+            return
+        files = [(str(path), CONFIG_MOUNT_DESTINATION)]
+        files.extend((item, item) for item in _data_central_host_files(path))
+        expected: list[tuple[str, str, bytes | None, int]] = []
+        for source, target in files:
+            try:
+                size = os.path.getsize(source)
+                content = (
+                    open(source, "rb").read()
+                    if size <= _MOUNT_PROBE_COMPARE_BYTES
+                    else None
+                )
+            except OSError as error:
+                raise _config_mount_error(source, target, "missing_on_host") from error
+            expected.append((source, target, content, size))
+        image_ref = getattr(image, "id", None) or (image if isinstance(image, str) else config.image)
+        key = (
+            str(image_ref),
+            tuple(
+                (source, target, size, hashlib.sha256(content).hexdigest() if content is not None else "")
+                for source, target, content, size in expected
+            ),
+        )
+        if key in self._verified_mounts:
+            return
+        from docker.types import Mount
+
+        try:
+            probe = self.client.containers.create(
+                image_ref,
+                mounts=[
+                    Mount(target, source, type="bind", read_only=True)
+                    for source, target, _content, _size in expected
+                ],
+                labels={
+                    MOUNT_PROBE_LABEL: "true",
+                    VOLUME_NAME_LABEL: config.data_volume,
+                },
+                network_disabled=True,
+            )
+        except Exception as error:
+            text = str(getattr(error, "explanation", None) or error)
+            if "bind source path does not exist" in text:
+                missing = next(
+                    (
+                        (source, target)
+                        for source, target, _content, _size in expected
+                        if source in text
+                    ),
+                    expected[0][:2],
+                )
+                raise _config_mount_error(*missing, "not_visible") from error
+            # The check could not run; the runtime's own start reports real failures.
+            return
+        try:
+            for source, target, content, size in expected:
+                seen = _archived_file(probe, target, len(content) if content is not None else 0)
+                if seen is None:
+                    raise _config_mount_error(source, target, "not_visible")
+                seen_size, seen_content = seen
+                if seen_size != size or (content is not None and seen_content != content):
+                    raise _config_mount_error(source, target, "different_content")
+        finally:
+            try:
+                probe.remove(force=True, v=True)
+            except Exception:
+                pass  # Never started and labelled; nothing else depends on it.
+        self._verified_mounts.add(key)
+
+    def _verify_runtime_config_mounts(
+        self, config: LocalCloudConfig, runtime: RuntimeRecord
+    ) -> None:
+        """`verify_config_mounts` for an existing container about to (re)start."""
+        if runtime.ownership.get("container") != "managed" or not _mounted_config_path(runtime):
+            return
+        self.verify_config_mounts(
+            config,
+            runtime.image_id or runtime.actual_image or config.image,
+            config_path=_mounted_config_path(runtime),
+        )
+
+    def require_visible_config_mount(
+        self, config: LocalCloudConfig, runtime: RuntimeRecord
+    ) -> None:
+        """Fail when a running runtime sees no file where its config is mounted.
+
+        That runtime was started from a config file Docker could not see, so it
+        runs with default settings."""
+        if runtime.ownership.get("container") != "managed" or not _mounted_config_path(runtime):
+            return
+        try:
+            container = self.client.containers.get(str(runtime.container_id))
+            _chunks, stat_info = container.get_archive(CONFIG_MOUNT_DESTINATION)
+        except Exception:
+            return
+        mode = stat_info.get("mode") if isinstance(stat_info, Mapping) else None
+        # Docker reports Go's file mode: the directory bit is 1 << 31.
+        if isinstance(mode, int) and mode & (1 << 31):
+            raise _config_mount_error(
+                str(_mounted_config_path(runtime)), CONFIG_MOUNT_DESTINATION, "not_visible", running=True
+            )
 
     def _runtime_control_token(
         self, config: LocalCloudConfig, container_id: str
@@ -4096,6 +4225,62 @@ def _data_central_token_envs(config_path: Any) -> list[str]:
         if isinstance(token_env, str) and token_env.strip():
             return [token_env.strip()]
     return []
+
+
+def _mounted_config_path(runtime: RuntimeRecord) -> str | None:
+    """The host config file a managed runtime mounts, or None (packaged defaults)."""
+    path = runtime.config_path
+    if not path or path == DEFAULTS_CONFIG_LABEL or not os.path.isabs(str(path)):
+        return None
+    return str(path)
+
+
+def _archived_file(container: Any, path: str, limit: int) -> tuple[int, bytes] | None:
+    """The size and first `limit` bytes of the regular file at `path`, or None."""
+    try:
+        chunks, _stat = container.get_archive(path)
+        data = b"".join(chunks)
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            members = archive.getmembers()
+            member = members[0] if members else None
+            if member is None or not member.isfile():
+                return None
+            extracted = archive.extractfile(member)
+            content = extracted.read(limit) if extracted is not None and limit else b""
+            return member.size, content
+    except Exception:
+        return None
+
+
+def _config_mount_error(
+    source: str, target: str, reason: str, *, running: bool = False
+) -> HostError:
+    if reason == "missing_on_host":
+        message = f"The LocalCloud config file {source} does not exist on this machine"
+    elif reason == "different_content":
+        message = (
+            f"Docker sees a different file at {source} than this machine has, so LocalCloud "
+            "would not run with this file. Is DOCKER_HOST or the Docker context a remote engine? "
+            "Use a local Docker engine, or put the file at the same path on the engine's host."
+        )
+    else:
+        message = (
+            f"Docker cannot see {source}"
+            + (
+                ", so this running LocalCloud runtime ignored it and runs with default settings"
+                if running
+                else ", so LocalCloud would ignore it and run with default settings"
+            )
+            + ". Docker Desktop, colima and other engines that run in a VM share only some "
+            "host directories with it (colima: your home directory by default). Move the file "
+            "under a shared directory, or share its directory with the Docker VM, then run "
+            + ("`lc restart`." if running else "the command again.")
+        )
+    return HostError(
+        "config_mount_not_visible",
+        message,
+        {"path": source, "mount_destination": target, "reason": reason},
+    )
 
 
 def _data_central_host_files(config_path: Any) -> list[str]:

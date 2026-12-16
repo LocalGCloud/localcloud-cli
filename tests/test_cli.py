@@ -695,6 +695,29 @@ def test_env_dispatch_preserves_context(
     assert calls[0][1:3] == ("agent-project-1", "alice")
 
 
+def test_env_stale_endpoint_reports_a_config_file_docker_could_not_see(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runtime started from a config file the Docker VM could not see runs
+    every default service, so its environment names ports this runtime does
+    not publish. `lc env` reports that cause, not only the stale endpoint."""
+    monkeypatch.chdir(tmp_path)
+
+    def stale(*_args: Any, **_kwargs: Any) -> str:
+        raise HostError("stale_endpoint", "LocalCloud returned an endpoint on a port this runtime does not publish")
+
+    def invisible(_self: Any, config: Any) -> None:
+        raise HostError("config_mount_not_visible", "Docker cannot see the config file")
+
+    monkeypatch.setattr("localcloud_cli.endpoints.environment_config", stale)
+    monkeypatch.setattr(FakeController, "require_visible_config", invisible, raising=False)
+
+    with pytest.raises(HostError) as caught:
+        _execute(_parser().parse_args(["env", "--format", "json"]))
+
+    assert caught.value.code == "config_mount_not_visible"
+
+
 def test_main_env_json_prints_valid_json(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,

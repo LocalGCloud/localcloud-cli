@@ -18,6 +18,7 @@ This runbook documents the required end-to-end CLI lifecycle testing procedure f
   docker pull agentcloud/localcloud:lite
   ```
 - Canonical host ports `5380-5406` free on loopback interfaces (`5406` is the Cloud SQL MySQL companion's).
+- The Docker tests (`pytest -m docker`) write `localcloud.yaml` files under pytest's temporary directory. On an engine that runs in a VM, that directory must be shared with it: colima shares only your home directory, so pass `--basetemp` under `$HOME` (for example `--basetemp="$HOME/.cache/lc-pytest/run"`). Otherwise the runtime cannot see its config file and the tests fail with `config_mount_not_visible`.
 
 ---
 

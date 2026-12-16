@@ -258,11 +258,59 @@ class Images:
         return self.get(name)
 
 
+class _MountProbe:
+    """A created, never started container: what Docker sees at each bind mount."""
+
+    def __init__(self, collection: "ContainerCollection", mounts: list[dict[str, Any]], labels: dict[str, str]):
+        self.collection = collection
+        self.mounts = {mount["Target"]: mount["Source"] for mount in mounts}
+        self.labels = labels
+        self.removed = False
+
+    def get_archive(self, path: str) -> tuple[list[bytes], dict[str, Any]]:
+        import io
+        import tarfile
+
+        source = self.mounts[path]
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            if source in self.collection.directory_paths:
+                info = tarfile.TarInfo(Path(path).name)
+                info.type = tarfile.DIRTYPE
+                archive.addfile(info)
+            else:
+                data = self.collection.seen_content.get(source) or Path(source).read_bytes()
+                info = tarfile.TarInfo(Path(path).name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        return [buffer.getvalue()], {"name": Path(path).name}
+
+    def remove(self, **_kwargs: Any) -> None:
+        self.removed = True
+
+
 class ContainerCollection(Collection):
     def __init__(self, client: Client):
         super().__init__()
         self.client = client
         self.run_calls: list[dict[str, Any]] = []
+        # What the fake engine's VM cannot see, sees as a directory, or sees differently.
+        self.hidden_paths: set[str] = set()
+        self.directory_paths: set[str] = set()
+        self.seen_content: dict[str, bytes] = {}
+        self.probes: list[_MountProbe] = []
+
+    def create(self, image: str, **kwargs: Any) -> _MountProbe:
+        mounts = list(kwargs.get("mounts") or [])
+        for mount in mounts:
+            if mount["Source"] in self.hidden_paths:
+                raise RuntimeError(
+                    'invalid mount config for type "bind": bind source path does not exist: '
+                    + mount["Source"]
+                )
+        probe = _MountProbe(self, mounts, dict(kwargs.get("labels") or {}))
+        self.probes.append(probe)
+        return probe
 
     def run(self, image: str, **kwargs: Any) -> Resource:
         self.run_calls.append({"image": image, **kwargs})
@@ -4789,3 +4837,77 @@ def test_unreadable_control_token_file_reads_as_none(
     container.get_archive = missing
 
     assert runtime.read_control_token(created.container_id) is None
+
+
+@pytest.mark.parametrize(
+    ("engine_view", "reason"),
+    [("hidden", "not_visible"), ("directory", "not_visible"), ("different", "different_content")],
+)
+def test_config_file_docker_cannot_see_fails_before_the_runtime_is_created(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+    engine_view: str,
+    reason: str,
+) -> None:
+    """A VM-based engine (colima, Docker Desktop) that does not share the config
+    file's directory would give the runtime an empty directory there, and the
+    runtime would silently run with default settings."""
+    runtime, client = ready_runtime
+    config = _write_config(tmp_path, "services:\n  enabled:\n    - gcs\n")
+    source = str(config.config_path)
+    if engine_view == "hidden":
+        client.containers.hidden_paths.add(source)
+    elif engine_view == "directory":
+        client.containers.directory_paths.add(source)
+    else:
+        client.containers.seen_content[source] = b"version: 1\n# another machine's file\n"
+
+    with pytest.raises(HostError) as caught:
+        runtime.create(config)
+
+    assert caught.value.code == "config_mount_not_visible"
+    assert caught.value.details == {
+        "path": source,
+        "mount_destination": "/etc/localcloud/localcloud.yaml",
+        "reason": reason,
+    }
+    assert source in caught.value.message
+    assert client.containers.run_calls == []
+    assert config.data_volume not in client.volumes.values
+    assert all(probe.removed for probe in client.containers.probes)
+
+
+def test_visible_config_file_is_checked_once_and_the_probe_removed(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    config = _write_config(tmp_path, "services:\n  enabled:\n    - gcs\n")
+
+    runtime.create(config)
+    runtime.verify_config_mounts(config, client.images.get(config.image))
+
+    assert len(client.containers.probes) == 1
+    probe = client.containers.probes[0]
+    assert probe.removed
+    assert probe.mounts == {"/etc/localcloud/localcloud.yaml": str(config.config_path)}
+    assert probe.labels[runtime_module.MOUNT_PROBE_LABEL] == "true"
+
+
+def test_running_runtime_that_sees_a_directory_for_its_config_is_reported(
+    tmp_path: Path,
+    ready_runtime: tuple[DockerRuntime, Client],
+) -> None:
+    runtime, client = ready_runtime
+    config = _write_config(tmp_path, "services:\n  enabled:\n    - gcs\n")
+    created = runtime.create(config)
+    container = client.containers.get(created.container_id)
+    container.get_archive = lambda _path: ([b""], {"name": "localcloud.yaml", "mode": 0o755 | (1 << 31)})
+
+    with pytest.raises(HostError) as caught:
+        runtime.require_visible_config_mount(config, created)
+
+    assert caught.value.code == "config_mount_not_visible"
+    assert "lc restart" in caught.value.message
+    container.get_archive = lambda _path: ([b""], {"name": "localcloud.yaml", "mode": 0o644})
+    runtime.require_visible_config_mount(config, created)

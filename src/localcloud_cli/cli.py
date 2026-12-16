@@ -748,12 +748,22 @@ def _execute(args: argparse.Namespace, observer: _ExecutionObserver | None = Non
         if args.command == "env":
             from .endpoints import environment_config
 
-            return environment_config(
-                target,
-                config.project,
-                config.user,
-                output_format=args.format,
-            )
+            try:
+                return environment_config(
+                    target,
+                    config.project,
+                    config.user,
+                    output_format=args.format,
+                )
+            except HostError as error:
+                if error.code == "stale_endpoint":
+                    # A runtime that runs with default settings, because Docker
+                    # could not see its config file, lists services this
+                    # runtime does not publish: report that cause instead.
+                    check = getattr(controller, "require_visible_config", None)
+                    if callable(check):
+                        check(config)
+                raise
         if args.command == "data":
             return _execute_data_command(args, target, config)
     raise HostError(

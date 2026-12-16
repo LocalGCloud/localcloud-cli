@@ -126,6 +126,13 @@ class Controller:
             require=require,
         )
 
+    def require_visible_config(self, config: LocalCloudConfig) -> None:
+        """Fail when the data volume's running runtime could not see its config file."""
+        check = getattr(self.runtime, "require_visible_config_mount", None)
+        current = self._resolve_runtime(config)
+        if callable(check) and current is not None and current.state == "running":
+            check(config, current)
+
     def _plan_replacement(
         self,
         current: RuntimeRecord,
@@ -372,6 +379,12 @@ class Controller:
                     self._emit_runtime_logs(observer, config, environment)
                 else:
                     assert current is not None
+                    # A runtime started from a config file Docker could not
+                    # see runs with default settings; say so instead of
+                    # attaching to it.
+                    check = getattr(self.runtime, "require_visible_config_mount", None)
+                    if callable(check):
+                        check(config, current)
                     environment = current
             except HostError as error:
                 self._record_runtime_whose_services_lag(error, config)
@@ -1984,6 +1997,11 @@ class Controller:
             )
         )
         _, was_pulled = prepared_image
+        # Before anything is removed: a config file Docker cannot see would
+        # leave the replacement running with default settings.
+        verify = getattr(self.runtime, "verify_config_mounts", None)
+        if callable(verify):
+            verify(config, prepared_image[0])
         if (
             was_pulled
             and observer is not None

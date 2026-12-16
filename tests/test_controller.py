@@ -4112,3 +4112,45 @@ def test_start_succeeds_over_a_stale_state_file_and_says_it_replaced_it(tmp_path
     assert "Replaced the unreadable runtime state" in result["warning"]
     active = load_active_runtime(paths)
     assert active is not None and active.container_id == "container-1"
+
+
+def test_replacement_keeps_the_runtime_when_docker_cannot_see_the_config(
+    tmp_path: Path,
+) -> None:
+    controller, runtime, paths = _controller(tmp_path)
+    config = _config(tmp_path, paths=paths)
+    runtime.record = _record(config)
+    checked: list[LocalCloudConfig] = []
+
+    def verify(selected: LocalCloudConfig, _image: Any) -> None:
+        checked.append(selected)
+        raise HostError("config_mount_not_visible", "Docker cannot see the config")
+
+    runtime.verify_config_mounts = verify  # type: ignore[attr-defined]
+
+    with pytest.raises(HostError) as caught:
+        controller.restart(config)
+
+    assert caught.value.code == "config_mount_not_visible"
+    assert checked == [config]
+    # Nothing was removed: the running runtime is left as it was.
+    assert runtime.removes == []
+    assert runtime.creates == 0
+
+
+def test_start_refuses_to_attach_to_a_runtime_without_its_config(
+    tmp_path: Path,
+) -> None:
+    controller, runtime, paths = _controller(tmp_path)
+    config = _config(tmp_path, paths=paths)
+    runtime.record = _record(config)
+
+    def check(_config: LocalCloudConfig, _runtime: RuntimeRecord) -> None:
+        raise HostError("config_mount_not_visible", "runs with default settings")
+
+    runtime.require_visible_config_mount = check  # type: ignore[attr-defined]
+
+    with pytest.raises(HostError) as caught:
+        controller.start(config)
+
+    assert caught.value.code == "config_mount_not_visible"
