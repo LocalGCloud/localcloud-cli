@@ -1903,7 +1903,12 @@ def _add_data_command_parser(commands: Any) -> None:
 
     catalog_p = data_sub.add_parser("catalog", help="List available datasets in Dev Data Central")
     catalog_p.add_argument("--engine", default="", help="Filter by engine (bigquery, spanner, postgres, ...)")
-    catalog_p.add_argument("--service", default="", help="Filter by service (bigquery, spanner, cloudsql)")
+    catalog_p.add_argument(
+        "--service",
+        default="",
+        help="Filter by service: bigquery (bq), spanner, cloudsql or bigtable (bt). Bigtable datasets "
+        "cannot be copied; load them with Data Central's own Bigtable loader through BIGTABLE_EMULATOR_HOST",
+    )
     catalog_p.add_argument("--search", default="", help="Substring filter on dataset ID or domain")
     _add_context(catalog_p)
     _add_debug_option(catalog_p)
