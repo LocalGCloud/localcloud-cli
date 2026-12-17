@@ -196,6 +196,10 @@ def test_lc_env_identity_serves_an_unchanged_adc_application_and_stops_cleanly(t
         "LOCALCLOUD_HOME": str(home / ".local" / "share" / "localcloud"),
         "DOCKER_HOST": docker_host,
         "LOCALCLOUD_TELEMETRY": "false",
+        # `lc status` (and `lc start` without --no-pull) compares a floating tag's local image
+        # with Docker Hub, honouring HTTPS_PROXY; that documented notice is not under test, so it
+        # is switched off here and the proxy must see no request at all from `lc` below.
+        "LOCALCLOUD_IMAGE_UPDATE_CHECK": "false",
     }
     if os.environ.get("PYTHONPATH"):
         # `lc` is whatever this interpreter imports, also in the subprocesses.
