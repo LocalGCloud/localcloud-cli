@@ -1906,8 +1906,7 @@ def _add_data_command_parser(commands: Any) -> None:
     catalog_p.add_argument(
         "--service",
         default="",
-        help="Filter by service: bigquery (bq), spanner, cloudsql or bigtable (bt). Bigtable datasets "
-        "cannot be copied; load them with Data Central's own Bigtable loader through BIGTABLE_EMULATOR_HOST",
+        help="Filter by service: bigquery (bq), spanner, cloudsql or bigtable (bt)",
     )
     catalog_p.add_argument("--search", default="", help="Substring filter on dataset ID or domain")
     _add_context(catalog_p)
@@ -1921,13 +1920,14 @@ def _add_data_command_parser(commands: Any) -> None:
         "copy",
         help="Copy a Data Central dataset into a local project as writable data",
         description="Start a background copy of a dataset version into a new Spanner database, Cloud SQL (PostgreSQL) "
-        "database or BigQuery dataset in a local project (default: data_central.copy_project). Follow it with "
+        "database, BigQuery dataset or new tables of a Bigtable instance in a local project (default: data_central.copy_project). Follow it with "
         "'localcloud data copies'. The target must not exist; a failed or cancelled copy removes it.",
     )
     copy_p.add_argument("dataset_id", help="Canonical Data Central dataset ID")
     copy_p.add_argument("--version", default="", help="Dataset version (default: the pinned or latest version)")
     copy_p.add_argument("--project", default="", help="Local project to copy into (default: data_central.copy_project)")
-    copy_p.add_argument("--instance", default="", help="Spanner or Cloud SQL instance ID (default: ldc-instance or ldc-pg)")
+    copy_p.add_argument("--instance", default="", help="Spanner, Cloud SQL or Bigtable instance ID (default: ldc-instance, ldc-pg, or for Bigtable the dataset's "
+                        "last segment with - for _). Bigtable refuses --database and --dataset")
     copy_p.add_argument("--database", default="", help="Spanner or Cloud SQL database ID (default: the dataset's last segment)")
     copy_p.add_argument("--dataset", default="", help="BigQuery dataset ID (default: the dataset's last segment)")
     _add_context(copy_p)
