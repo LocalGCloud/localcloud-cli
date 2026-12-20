@@ -260,6 +260,37 @@ lc logs
 lc logs --tail 500
 ```
 
+### `usage estimate`
+
+Prices what LocalCloud measured at Google Cloud's public list prices, to show roughly what the same usage
+would have cost on Google Cloud. It is a list-price estimate, not an invoice: nobody was charged. The command
+is read-only and calls the gateway's `GET /usage/estimate`.
+
+```sh
+lc usage estimate                         # the selected project
+lc usage estimate --project my-project    # another project
+lc usage estimate --all-projects          # every project as one billing account
+lc usage estimate --service bigquery      # list one service (the totals stay the whole estimate's)
+lc usage estimate --json                  # the gateway's JSON answer, unchanged
+```
+
+| Option | Meaning |
+| :--- | :--- |
+| `--project ID` | Project to estimate. Default: the selected project (`--project-id`). Not with `--all-projects`. |
+| `--all-projects` | Estimate every project together; account-wide free tiers are subtracted once. |
+| `--service ID` | List only one service (for example `gcs`, `bigquery`, `pubsub`). An unknown service is an error. |
+| `--json` | Print the complete JSON answer (every meter with its SKU, price, free amount and pricing page). `--verbose` does the same. |
+
+The summary shows the label, region, price-catalog version and date, the start of the period
+(`period.since`), the total, the list price before free tiers and the free-tier amount, a per-service table,
+the meters with usage, the meters Google bills but the estimate cannot price (with the reason), what
+LocalCloud does not measure, what the estimate does not model, and its assumptions.
+
+When the estimate is turned off (`server.usage.estimate.enabled: false`), the command fails with
+`usage_estimate_disabled`; set the key to `true` in `localcloud.yaml` and restart. The same answer is
+available to agents as the MCP tool `localcloud_estimate_savings`. See [configuration](configuration.md) for
+the `server.usage.estimate` settings.
+
 ### `restart`
 
 Stops the running container and starts with the image (preserving persistent volume state and reapplying volatile seed data). Unlike `start`, `restart` does not check the remote registry for a newer image under the same tag by default (`--no-pull`), using the currently available local image (e.g. `lite`). A version pinned in configuration or the environment can still get an [update notice](configuration.md#which-image-runs-and-where-the-choice-comes-from). Pass `--no-pull` explicitly to skip the registry check.

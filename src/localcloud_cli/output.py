@@ -745,6 +745,141 @@ def _value_role(field: FieldSpec, value: Any) -> str:
     return "primary"
 
 
+def _usd(value: Any) -> str:
+    return f"${float(value):,.2f}" if isinstance(value, (int, float)) else "-"
+
+
+def _number(value: Any) -> str:
+    if isinstance(value, float) and not value.is_integer():
+        return f"{value:,.4g}"
+    return f"{int(value):,}" if isinstance(value, (int, float)) else str(value)
+
+
+def _table(headers: Sequence[str], rows: Sequence[Sequence[str]], right: Sequence[int] = ()) -> list[str]:
+    widths = [max(len(str(row[i])) for row in [headers, *rows]) for i in range(len(headers))]
+
+    def line(row: Sequence[str]) -> str:
+        cells = [
+            str(cell).rjust(widths[i]) if i in right else str(cell).ljust(widths[i])
+            for i, cell in enumerate(row)
+        ]
+        return ("  " + "  ".join(cells)).rstrip()
+
+    return [line(headers), *(line(row) for row in rows)]
+
+
+def render_usage_estimate(estimate: Mapping[str, Any]) -> str:
+    """The savings estimate (GET /usage/estimate) as plain text.
+
+    Reads only the documented answer fields; a missing one is left out."""
+    lines: list[str] = []
+    label = estimate.get("label")
+    lines.append("Savings estimate: list price, not an invoice (nobody was charged)")
+    if label:
+        lines.append(str(label))
+    lines.append("")
+    scope = estimate.get("scope")
+    if scope == "all_projects":
+        projects = estimate.get("projects") or []
+        lines.append(f"Scope:    all projects ({', '.join(map(str, projects)) or 'none'})")
+    elif estimate.get("project_id"):
+        lines.append(f"Scope:    project {estimate['project_id']}")
+    lines.append(f"Region:   {estimate.get('region', '-')}")
+    catalog = estimate.get("catalog") or {}
+    if catalog:
+        age = catalog.get("age_days")
+        lines.append(
+            f"Catalog:  {catalog.get('version', '-')} (prices retrieved {catalog.get('retrieved_at', '-')}"
+            + (f", {age} days old" if age is not None else "")
+            + f", {catalog.get('source', '-')})"
+        )
+        for name in catalog.get("overrides") or []:
+            lines.append(f"          price overridden: {name}")
+    period = estimate.get("period") or {}
+    since = period.get("since")
+    lines.append(
+        f"Period:   since {since} until {period.get('until', '-')}"
+        if since
+        else "Period:   nothing measured yet"
+    )
+    lines.append("")
+    lines.append(f"Estimated total:  {_usd(estimate.get('total_usd'))}")
+    lines.append(f"  List price:     {_usd(estimate.get('list_price_usd'))}")
+    free = _usd(estimate.get("free_tier_usd"))
+    lines.append(
+        f"  Free tiers:     -{free}"
+        if estimate.get("free_tiers_applied", True)
+        else f"  Free tiers:     not applied ({free})"
+    )
+    lines.append(
+        f"  Priced meters: {estimate.get('priced_meters', 0)}, unpriced: {estimate.get('unpriced_meters', 0)}"
+    )
+
+    services = [s for s in estimate.get("services") or [] if isinstance(s, Mapping)]
+    if services:
+        lines += ["", "Services"]
+        lines += _table(
+            ["Service", "Cost", "Priced meters", "Since"],
+            [
+                [
+                    str(svc.get("name") or svc.get("id", "")),
+                    _usd(svc.get("total_usd")),
+                    str(sum(1 for m in svc.get("meters") or [] if m.get("priced"))),
+                    str(svc.get("since") or "-"),
+                ]
+                for svc in services
+            ],
+            right=(1, 2),
+        )
+        detail_rows = [
+            [
+                str(svc.get("id", "")) + "/" + str(m.get("name", "")),
+                _number(m.get("quantity", 0)) + (f" {m['unit']}" if m.get("unit") else ""),
+                _number(m["free_quantity"]) if m.get("free_quantity") is not None else "-",
+                _usd(m.get("cost_usd")),
+            ]
+            for svc in services
+            for m in svc.get("meters") or []
+            if m.get("priced") and m.get("quantity")
+        ]
+        if detail_rows:
+            lines += ["", "Priced meters with usage (quantity; free amount in the billing unit)"]
+            lines += _table(["Meter", "Quantity", "Free", "Cost"], detail_rows, right=(3,))
+
+    unpriced = [
+        (svc.get("id", ""), m)
+        for svc in services
+        for m in svc.get("meters") or []
+        if not m.get("priced") and m.get("status") == "unpriced"
+    ]
+    if unpriced:
+        lines += ["", "Unpriced meters (Google bills these, the estimate cannot price them)"]
+        for service_id, m in unpriced:
+            lines.append(f"  {service_id}/{m.get('name', '')}: {m.get('reason', 'no reason given')}")
+
+    not_estimated = [
+        (svc.get("id", ""), item)
+        for svc in services
+        for item in svc.get("not_estimated") or []
+    ]
+    if not_estimated:
+        lines += ["", "Not measured by LocalCloud, so not estimated"]
+        for service_id, item in not_estimated:
+            unit = f" ({item['unit']})" if item.get("unit") else ""
+            lines.append(f"  {service_id}: {item.get('item', '')}{unit}")
+
+    modelled = estimate.get("not_modelled") or []
+    if modelled:
+        lines += ["", "Not modelled"]
+        lines += [f"  {item}" for item in modelled]
+    assumptions = estimate.get("assumptions") or []
+    if assumptions:
+        lines += ["", "Assumptions"]
+        lines += [f"  {item}" for item in assumptions]
+    lines += ["", "Use --json for every field, including each meter's price, SKU and pricing page."]
+    return "\n".join(lines)
+
+
 def render_json(value: Any, *, color: ColorMode = ColorMode.NONE) -> str:
     plain = json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False)
     if color is ColorMode.NONE:

@@ -78,7 +78,14 @@
     "migration_run_keep_rows": 0,
     "operation_retention_hours": 0,
     "usage": {
-      "sample_interval_seconds": 900
+      "sample_interval_seconds": 900,
+      "estimate": {
+        "enabled": true,
+        "region": "us-central1",
+        "apply_free_tiers": true,
+        "catalog_file": "",
+        "prices": {}
+      }
     },
     "identity": {
       "enabled": false,

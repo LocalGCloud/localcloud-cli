@@ -367,6 +367,7 @@ called without its setting is refused whether or not it was listed.
 | `localcloud_get_diagnostics` | | LocalCloud diagnostics. |
 | `localcloud_get_recent_requests` | | Recent HTTP and gRPC requests. |
 | `localcloud_get_usage` | | Gets a project's usage meters as `GET /usage` reports them, in Google's billing units without prices: per service, each meter's unit, kind, basis, total and sdk/console origin split, and what Google bills that LocalCloud does not measure. `service` limits the answer to one service. |
+| `localcloud_estimate_savings` | | Read-only. Prices a project's usage meters at Google Cloud public list prices, as `GET /usage/estimate` (and `lc usage estimate`) answers it: total and per-service USD, each meter's quantity, billing unit, free amount, price and pricing-page source, the catalog date, the assumptions and what is not modelled. A list-price estimate, not an invoice. `all_projects` covers every project as one billing account; `service` limits the listing to one service. Answers an error naming `server.usage.estimate.enabled` when the estimate is turned off. |
 | `localcloud_get_logs` | `service` | An emulator's runtime logs. Use `lc logs` for the container's stdout and stderr. |
 | `localcloud_identity_check` | | Identity readiness, active keys and sessions, or verifies a `token` (`audience`, `expected_type`). |
 

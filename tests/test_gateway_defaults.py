@@ -86,6 +86,34 @@ def test_packaged_defaults_load_as_a_users_localcloud_yaml(tmp_path: Path) -> No
     assert config.project == "local-gcp-project"
 
 
+def test_packaged_defaults_carry_the_savings_estimate_block(tmp_path: Path) -> None:
+    expected = {
+        "enabled": True,
+        "region": "us-central1",
+        "apply_free_tiers": True,
+        "catalog_file": "",
+        "prices": {},
+    }
+    yaml_doc = yaml.safe_load(_packaged("localcloud.v1.yaml"))
+    json_doc = json.loads(_packaged("localcloud.v1.json"))
+    assert yaml_doc["server"]["usage"]["estimate"] == expected
+    assert json_doc["server"]["usage"]["estimate"] == expected
+    assert yaml_doc["server"]["usage"]["sample_interval_seconds"] == 900
+
+    # A user's localcloud.yaml may set the block (a price override included).
+    config_path = tmp_path / "localcloud.yaml"
+    config_path.write_text(
+        "version: 1\nserver:\n  usage:\n    estimate:\n      region: europe-west1\n"
+        "      prices:\n        gcs/class_a_operations: 0.005\n",
+        encoding="utf-8",
+    )
+    home = tmp_path / "home"
+    config = load_config(
+        config_path, directory=tmp_path, paths=HostPaths(home, home / "locks"), active_runtime=None
+    )
+    assert config.diagnostics == ()
+
+
 def test_packaged_defaults_carry_no_retired_key() -> None:
     document = yaml.safe_load(_packaged("localcloud.v1.yaml"))
     present = []

@@ -31,6 +31,7 @@ from .output import (
     render_findings,
     render_json,
     render_summary,
+    render_usage_estimate,
     terminal_capabilities,
     terminal_width,
     valid_field_paths,
@@ -47,10 +48,10 @@ ALIAS_HELP = "lc is an alias for localcloud; both commands behave identically."
 AGENT_HELP = "Coding agents: run 'localcloud guide' before using LocalCloud."
 COMMAND_REQUIRED_NOTE = "Note: One of the <command> is required."
 _RUNTIME_COMMANDS = {
-    "start", "restart", "reset", "stop", "status", "logs", "console", "env", "mcp", "data"
+    "start", "restart", "reset", "stop", "status", "logs", "console", "env", "mcp", "data", "usage"
 }
 _PROGRESS_COMMANDS = {
-    "doctor", "cleanup", "start", "restart", "reset", "stop", "status", "logs", "console", "env", "data"
+    "doctor", "cleanup", "start", "restart", "reset", "stop", "status", "logs", "console", "env", "data", "usage"
 }
 _PLAIN_PULL_UPDATE_INTERVAL = 2.0
 # After a fix starts a Docker app (`open -a Docker` returns before the engine is up).
@@ -805,6 +806,8 @@ def _execute(args: argparse.Namespace, observer: _ExecutionObserver | None = Non
                 raise
         if args.command == "data":
             return _execute_data_command(args, target, config)
+        if args.command == "usage":
+            return _execute_usage_command(args, target, config)
     raise HostError(
         "unknown_command",
         "Unsupported LocalCloud command",
@@ -1091,6 +1094,12 @@ def _print_result(args: argparse.Namespace, result: Any, fields: list[str]) -> N
     if isinstance(result, str):
         _print_native(result)
         return
+    if command == "usage":
+        if getattr(args, "json", False) or getattr(args, "verbose", False):
+            print(render_json(result, color=color))
+        else:
+            _print_native(render_usage_estimate(result))
+        return
     if getattr(args, "verbose", False):
         print(render_json(result, color=color))
         return
@@ -1225,6 +1234,8 @@ def _success_message(args: argparse.Namespace, result: Any) -> str:
         return "LocalCloud logs loaded"
     if command == "console":
         return "LocalCloud console opened"
+    if command == "usage":
+        return "LocalCloud usage estimate loaded"
     if command == "env" and getattr(args, "identity", False) and isinstance(result, dict):
         if args.stop:
             removed = len(result.get("relays_removed") or [])
@@ -1719,6 +1730,7 @@ def _parser() -> argparse.ArgumentParser:
 
     _add_context(mcp)
     _add_data_command_parser(commands)
+    _add_usage_command_parser(commands)
     mcp.add_argument(
         "--connect-timeout",
         type=_positive_seconds,
@@ -1965,6 +1977,70 @@ def _add_data_command_parser(commands: Any) -> None:
 
     _add_context(data)
     _add_debug_option(data)
+
+
+def _add_usage_command_parser(commands: Any) -> None:
+    usage = commands.add_parser(
+        "usage",
+        help="Report measured usage priced at Google Cloud list prices",
+        description="Report what LocalCloud measured, priced at Google Cloud's public list prices.",
+    )
+    usage_sub = usage.add_subparsers(dest="usage_subcommand")
+    estimate = usage_sub.add_parser(
+        "estimate",
+        help="Estimate what the measured usage would cost on Google Cloud",
+        description="Estimate what the usage LocalCloud measured would cost on Google Cloud, at public list "
+        "prices (a list-price estimate, not an invoice; nobody was charged). Read-only. Turn it off with "
+        "server.usage.estimate.enabled: false.",
+    )
+    estimate.add_argument(
+        "--project",
+        default=None,
+        metavar="ID",
+        help="Project to estimate (default: the selected project, see --project-id)",
+    )
+    estimate.add_argument(
+        "--all-projects",
+        action="store_true",
+        help="Estimate every project together, as one billing account",
+    )
+    estimate.add_argument(
+        "--service",
+        default=None,
+        metavar="ID",
+        help="List only one service (for example gcs or bigquery); the totals stay the whole estimate's",
+    )
+    estimate.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the gateway's JSON answer unchanged instead of the summary",
+    )
+    _add_context(estimate)
+    _add_output_options(estimate, fields=False)
+    _add_context(usage)
+    _add_debug_option(usage)
+
+
+def _execute_usage_command(
+    args: argparse.Namespace, target: dict[str, Any], config: LocalCloudConfig
+) -> dict[str, Any]:
+    from .java_client import JavaMcpClient
+
+    if getattr(args, "usage_subcommand", None) != "estimate":
+        raise HostError(
+            "unknown_command",
+            "Unsupported usage subcommand; use 'localcloud usage estimate'",
+        )
+    if args.all_projects and args.project:
+        raise HostError(
+            "invalid_arguments", "--project and --all-projects cannot be used together"
+        )
+    client = JavaMcpClient(
+        url=str(target["url"]), project=config.project, user=config.user
+    )
+    return client.usage_estimate(
+        project=args.project, all_projects=args.all_projects, service=args.service
+    )
 
 
 def _execute_data_command(

@@ -160,6 +160,7 @@ differ.
 | `server.query_history_keep_rows`, `server.migration_run_keep_rows` | `0` | Admin query history and migration runs kept; `0` keeps all of them. |
 | `server.operation_retention_hours` | `0` | Hours a finished long-running operation (KMS, Workflows, Cloud Run, Dataproc) stays readable; `0` keeps it. |
 | `server.usage.sample_interval_seconds` | `900` | How often the gateway samples what Google bills by amount over time (stored bytes, active secret and key versions, scheduler jobs, provisioned capacity) for the usage report. `0` turns sampling off; a positive value is at least `60`. |
+| `server.usage.estimate.enabled`, `.region`, `.apply_free_tiers`, `.catalog_file`, `.prices` | `true`, `us-central1`, `true`, `""`, `{}` | The savings estimate (`lc usage estimate`, `GET /usage/estimate`, the Console's Billing & Usage page, MCP `localcloud_estimate_savings`): usage meters priced at Google Cloud list prices from the catalog built into the image. `enabled: false` turns it off; `region` picks the prices; `apply_free_tiers: false` skips Google's free tiers; `catalog_file` replaces the built-in catalog; `prices` overrides a meter, keyed `service/meter` (for example `gcs/class_a_operations: 0.005`). A catalog or `prices` key that does not fit stops the gateway at start. |
 | `server.identity` | disabled | Local workload identity: issuer, token lifetimes, clock skew, gateway metadata, and the relay image. |
 
 ### Retention

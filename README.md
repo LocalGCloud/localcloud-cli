@@ -443,6 +443,7 @@ to turn the check off. See [Which image runs](docs/configuration.md#which-image-
 | `lc env` | Generate SDK, Terraform, or Docker Compose configuration; `--identity` starts a local identity session |
 | `lc console` | Open the web console for the selected project and user |
 | `lc logs` | Print recent runtime logs |
+| `lc usage estimate` | Estimate what the measured usage would cost on Google Cloud at list prices (not an invoice); `--project`, `--all-projects`, `--service`, `--json` |
 | `lc restart` | Recreate the container with the local image (default: `--no-pull`); `--pull` checks the registry and moves a pinned version to the newest |
 | `lc reset` | Reset the selected project (`--all-projects` prints manual recreate steps) |
 | `lc stop` | Stop the runtime without deleting persistent data |

@@ -778,6 +778,71 @@ class JavaMcpClient:
                 method=method,
             ) from error
 
+    def usage_estimate(
+        self,
+        *,
+        project: str | None = None,
+        all_projects: bool = False,
+        service: str | None = None,
+    ) -> dict[str, Any]:
+        """GET /usage/estimate: the savings estimate at Google Cloud list prices.
+
+        Without `project` the gateway uses the X-LocalCloud-Project header."""
+        params: dict[str, Any] = {}
+        if project:
+            params["project"] = project
+        if all_projects:
+            params["all_projects"] = "true"
+        if service:
+            params["service"] = service
+        url = f"{self.url}/usage/estimate"
+        headers = self._headers()
+        headers["Accept"] = "application/json"
+        try:
+            response = self._http_request(
+                "GET", url, params=params or None, headers=headers, timeout=self.timeout
+            )
+            try:
+                payload = response.json() if response.content else {}
+            except ValueError:
+                payload = {}
+        except HostError:
+            raise
+        except Exception as error:
+            raise _transport_error(
+                "usage_api_unavailable",
+                "LocalCloud usage estimate request failed",
+                error,
+                url=url,
+                method="GET",
+            ) from error
+        if response.status_code >= 300:
+            detail = payload.get("error") if isinstance(payload, dict) else None
+            message = (
+                str(detail.get("message"))
+                if isinstance(detail, dict) and detail.get("message")
+                else response.text.strip() or f"HTTP {response.status_code}"
+            )
+            details = {"url": url, "method": "GET", "status": response.status_code}
+            if response.status_code == 404 and "turned off" in message:
+                raise HostError(
+                    "usage_estimate_disabled",
+                    "The savings estimate is turned off on this runtime "
+                    "(server.usage.estimate.enabled: false). Set it to true in localcloud.yaml "
+                    "and restart to turn it on.",
+                    details,
+                )
+            raise HostError(
+                "usage_api_error", f"Usage estimate request failed: {message}", details
+            )
+        if not isinstance(payload, dict):
+            raise HostError(
+                "usage_api_error",
+                "Usage estimate request returned an unexpected answer",
+                {"url": url, "method": "GET"},
+            )
+        return payload
+
     def data_central_status(self) -> dict[str, Any]:
         return self._data_central_request("GET", "/data/status")
 
