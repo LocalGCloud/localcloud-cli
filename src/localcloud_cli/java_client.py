@@ -824,7 +824,9 @@ class JavaMcpClient:
                 else response.text.strip() or f"HTTP {response.status_code}"
             )
             details = {"url": url, "method": "GET", "status": response.status_code}
-            if response.status_code == 404 and "turned off" in message:
+            disabled = isinstance(detail, dict) and detail.get("status") == "ESTIMATE_DISABLED"
+            # Gateways before ESTIMATE_DISABLED answered a plain NOT_FOUND with this wording.
+            if response.status_code == 404 and (disabled or "turned off" in message):
                 raise HostError(
                     "usage_estimate_disabled",
                     "The savings estimate is turned off on this runtime "

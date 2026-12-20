@@ -101,6 +101,14 @@ def test_turned_off_is_a_clear_error() -> None:
     assert "server.usage.estimate.enabled" in error.value.message
 
 
+def test_estimate_disabled_status_does_not_depend_on_the_message() -> None:
+    answer = (404, {"error": {"code": 404, "message": "off", "status": "ESTIMATE_DISABLED"}})
+    with recording_server(lambda *_: answer) as (port, _):
+        with pytest.raises(HostError) as error:
+            _run([], port)
+    assert error.value.code == "usage_estimate_disabled"
+
+
 def test_unknown_service_is_a_plain_api_error() -> None:
     with recording_server(_not_found('unknown service "nope"')) as (port, _):
         with pytest.raises(HostError) as error:
